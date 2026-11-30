@@ -69,13 +69,15 @@ make_rescored_run <- function(root, ready = TRUE) {
   )
   dir.create(file.path(run, "results", "rescoring"))
   arrow::write_parquet(
-    rescoring_features(), file.path(run, "results", "rescoring", "features_all_seeds.parquet")
+    dplyr::mutate(rescoring_features(), is_all_seeds = TRUE),
+    file.path(run, "results", "rescoring", "qualified_features.parquet")
   )
   arrow::write_parquet(
-    rescoring_dyads(), file.path(run, "results", "rescoring", "dyads_top.parquet")
+    rescoring_dyads(), file.path(run, "results", "rescoring", "qualified_dyads.parquet")
   )
   arrow::write_parquet(
-    rescoring_models(), file.path(run, "results", "rescoring", "models_qualified.parquet")
+    dplyr::mutate(rescoring_models(), is_qualified = TRUE),
+    file.path(run, "results", "rescoring", "optimal_models.parquet")
   )
   list(root = root, run = run, orb = dirname(mp))
 }
@@ -119,6 +121,29 @@ test_that("loadRescoring reads drugs and classes under the tabs' names", {
   bare <- make_amrml_run(file.path(withr::local_tempdir(), "amRml", "run"))
   expect_null(loadRescoring(made$root, bare, verbose = FALSE))
   expect_null(loadRescoring(made$root, NULL, verbose = FALSE))
+})
+
+test_that("v1 flags preserve the all-seed feature and qualified-fit subsets", {
+  made <- make_rescored_run(withr::local_tempdir())
+  dir <- file.path(made$run, "results", "rescoring")
+  features <- dplyr::mutate(rescoring_features(), is_all_seeds = TRUE)
+  extra <- features[rep(1L, 2L), ]
+  extra$variable <- c("not_all_seeds", "unknown_seed_flag")
+  extra$is_all_seeds <- c(FALSE, NA)
+  arrow::write_parquet(dplyr::bind_rows(features, extra),
+                       file.path(dir, "qualified_features.parquet"))
+  models <- dplyr::mutate(rescoring_models(), is_qualified = TRUE)
+  extra <- models[rep(1L, 2L), ]
+  extra$seed <- c(2L, 3L)
+  extra$is_qualified <- c(FALSE, NA)
+  arrow::write_parquet(dplyr::bind_rows(models, extra),
+                       file.path(dir, "optimal_models.parquet"))
+  resc <- loadRescoring(made$root, made$run, verbose = FALSE)
+  expect_equal(nrow(resc$features), 6L)
+  expect_false(any(resc$features$variable %in% c("not_all_seeds", "unknown_seed_flag")))
+  expect_equal(nrow(resc$models), 5L)
+  expect_true(all(resc$models$seed == 1L))
+  expect_equal(nrow(resc$dyads), 3L)
 })
 
 # ── thresholds ──────────────────────────────────────────────────────────────
@@ -502,4 +527,24 @@ test_that("networkUI has the rescoring radio and its threshold sliders", {
   for (gone in c("network_resc_mcc", "network_resc_core", "network_resc_cumulative")) {
     expect_no_match(html, gone, fixed = TRUE)
   }
+})
+
+
+test_that("v1 rescoring retains structural feature types and dyad links", {
+  made <- make_rescored_run(withr::local_tempdir())
+  dir <- file.path(made$run, "results", "rescoring")
+  features <- dplyr::mutate(rescoring_features()[1, ],
+    feature_type = "struct", variable = "g1_g2_g3", is_all_seeds = TRUE)
+  models <- dplyr::mutate(rescoring_models()[1, ], feature_type = "struct", is_qualified = TRUE)
+  dyads <- dplyr::mutate(rescoring_dyads()[1, ], variables_csv = "struct:g1_g2_g3")
+  arrow::write_parquet(features, file.path(dir, "qualified_features.parquet"))
+  arrow::write_parquet(models, file.path(dir, "optimal_models.parquet"))
+  arrow::write_parquet(dyads, file.path(dir, "qualified_dyads.parquet"))
+  resc <- loadRescoring(made$root, made$run, verbose = FALSE)
+  expect_identical(resc$features$feature_type, "struct")
+  expect_identical(resc$models$feature_type, "struct")
+  shown <- rescoredFeatures(resc$features, "Hin", rescoringAll())
+  reached <- rescoredDyads(resc$dyads, shown)
+  expect_identical(reached$feature_type, "struct")
+  expect_identical(reached$Variable, "g1_g2_g3")
 })
