@@ -4,18 +4,34 @@
 \alias{launchAMRDashboard}
 \title{AMR Shiny dashboard application}
 \usage{
-launchAMRDashboard(results_root = NULL, amrdata_root = NULL)
+launchAMRDashboard(
+  results_root = NULL,
+  amrdata_root = NULL,
+  auto_discover = TRUE
+)
 }
 \arguments{
 \item{results_root}{File path to a folder holding amRml results: an amRdata
 ORB with amRml runs inside it (at \verb{\{orb\}/amRml/\{run\}/}), or a folder
 of ORBs (such as the amRdata data folder). If \code{NULL} (default), the
-application uses the demo ORB bundled with the package.}
+application opens the newest completed ORB found in BiocFileCache or nearby suite data directories,
+or the bundled demo when none are available. Other completed
+ORBs remain available in the dashboard's existing selectors; the latest
+ready model run per ORB is loaded by default.
+Must be an existing directory containing a readable ORB manifest
+and its metadata file. Extract ZIP archives before supplying a path.}
 
 \item{amrdata_root}{File path to the root directory containing amRdata
 annotation parquets (e.g. \code{cluster_feature.parquet},
 \code{gene_names.parquet}). If \code{NULL} (default), \verb{~/amRdata/data} is used
 when present; otherwise annotation-based features are disabled.}
+
+\item{auto_discover}{Look for completed ORBs when \code{results_root}
+is \code{NULL}. Searches \code{data/} in the working directory and
+\code{amRdata/data}, \code{amRml/data}, and \code{amRviz/data} under the working
+directory or its parent, plus \code{~/amRdata/data}. Visualization-only
+ORBs with ready amRviz results are also eligible. Set to \code{FALSE}
+to use the bundled demo explicitly.}
 }
 \value{
 A Shiny application object

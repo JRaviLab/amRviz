@@ -70,6 +70,6 @@ test_that("amr_button returns a shiny tag with actionButton", {
 })
 
 test_that("launchAMRDashboard returns a shiny.appobj", {
-  app <- launchAMRDashboard()
+  app <- launchAMRDashboard(auto_discover = FALSE)
   expect_s3_class(app, "shiny.appobj")
 })

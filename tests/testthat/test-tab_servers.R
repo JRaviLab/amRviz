@@ -151,3 +151,33 @@ test_that("the model tabs show nothing, rather than errors, before results load"
     expect_no_error(output$cross_model_feature_importance_table)
   })
 })
+
+test_that("all performance plots honor one, multiple, or no selected bugs", {
+  core <- demo_core()
+  first <- core$queryData()
+  second <- first
+  second$species <- "Sar"
+  second$species_label <- "Staphylococcus argenteus"
+  combined <- dplyr::bind_rows(first, second)
+  core$queryData <- function() combined
+  core$available_species <- function() c(Sso = "Sso", Sar = "Sar")
+  received <- new.env()
+  draw <- function(name) function(data, ...) {
+    received[[name]] <- unique(data$species)
+    plotly_placeholder("Test plot")
+  }
+  local_mocked_bindings(makeModelPerformancePlot = draw("detail"),
+                        makeMCCStripPlot = draw("strip"),
+                        makeMCCHeatmap = draw("heatmap"))
+  shiny::testServer(modelPerfServer, args = list(core = core), {
+    for (bugs in list("Sso", c("Sso", "Sar"), "Sar", character())) {
+      session$setInputs(bug_perf_id = bugs)
+      output$model_perfomance_plot
+      output$mcc_strip_plot
+      output$mcc_heatmap
+      for (plot in c("detail", "strip", "heatmap")) {
+        expect_setequal(received[[plot]], bugs)
+      }
+    }
+  })
+})

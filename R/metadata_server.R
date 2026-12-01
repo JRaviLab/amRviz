@@ -8,14 +8,15 @@
 #'
 #' @param id Module id; must match the id passed to `metadataUI()`.
 #' @param results_root User results root, or NULL for the packaged demo data.
+#' @param metadata_choices Optional named metadata paths from registry discovery.
 #' @return NULL, invisibly.
 #' @keywords internal
 #' @noRd
-metadataServer <- function(id, results_root = NULL) {
+metadataServer <- function(id, results_root = NULL, metadata_choices = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    choices <- listMetadataSpecies(results_root)
+    choices <- metadata_choices %||% listMetadataSpecies(results_root)
     shiny::updateSelectizeInput(session, "bug_metadata_id",
       choices = choices,
       selected = if (length(choices)) choices[[1]] else NULL

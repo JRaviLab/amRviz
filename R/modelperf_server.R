@@ -13,12 +13,21 @@ modelPerfServer <- function(id, core) {
     shiny::observe({
       choices <- core$available_species()
       shiny::updateSelectizeInput(session, "bug_perf_id",
-        choices = choices, selected = choices
+        choices = choices, selected = if (length(choices)) choices[[1]] else NULL
       )
+    })
+
+    # Every plot uses the same species selection, including the overview plots.
+    selected_data <- shiny::reactive({
+      data <- core$queryData()
+      if (!nrow(data)) return(data)
+      data[normalize_species(data$species) %in%
+        normalize_species(input$bug_perf_id), , drop = FALSE]
     })
 
     # Refresh the drug-class dropdown to classes present for the selected bug.
     shiny::observeEvent(input$bug_perf_id, {
+      shiny::req(input$bug_perf_id, nrow(core$queryData()) > 0L)
       data <- core$queryData() |>
         dplyr::filter(
           normalize_species(.data$species) %in%
@@ -40,8 +49,8 @@ modelPerfServer <- function(id, core) {
     })
 
     # Refresh the drug dropdown; restrict via metadata class -> drug mapping unless "all".
-    shiny::observeEvent(input$drug_class_perf_id, {
-      shiny::req(input$drug_class_perf_id)
+    shiny::observeEvent(list(input$drug_class_perf_id, input$bug_perf_id), {
+      shiny::req(input$drug_class_perf_id, nrow(core$queryData()) > 0L)
       base_data <- core$queryData() |>
         dplyr::filter(
           normalize_species(.data$species) %in%
@@ -103,7 +112,7 @@ modelPerfServer <- function(id, core) {
 
     output$model_perfomance_plot <- plotly::renderPlotly({
       makeModelPerformancePlot(
-        core$queryData(),
+        selected_data(),
         input$bug_perf_id,
         input$model_scale,
         input$data_type,
@@ -115,7 +124,7 @@ modelPerfServer <- function(id, core) {
 
     output$mcc_strip_plot <- plotly::renderPlotly({
       makeMCCStripPlot(
-        core$queryData(),
+        selected_data(),
         selected_drug_class = input$drug_class_perf_id,
         selected_drug       = input$drug_perf_id
       )
@@ -123,7 +132,7 @@ modelPerfServer <- function(id, core) {
 
     output$mcc_heatmap <- plotly::renderPlotly({
       makeMCCHeatmap(
-        core$queryData(),
+        selected_data(),
         selected_drug_class = input$drug_class_perf_id
       )
     })
