@@ -221,6 +221,7 @@ launchAMRDashboard <- function(results_root = NULL,
       id = "tabselected",
       selected = "home",
       title = "",
+      header = shiny::uiOutput("orb_model_status"),
       # 2. Home icon tab (right of AMR dashboard)
       shiny::tabPanel(
         title = shiny::icon("home", class = "home-tab-icon"),

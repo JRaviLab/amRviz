@@ -88,6 +88,7 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
   topFeatures <- shiny::reactiveVal(tibble::tibble())
   # Rescored features and dyads of the selected runs, or NULL when none has any.
   rescoring <- shiny::reactiveVal(NULL)
+  results_loaded <- shiny::reactiveVal(FALSE)
 
   shiny::observeEvent(
     list(results_root, result_dirs()),
@@ -97,6 +98,9 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
           queryData(tibble::tibble())
           topFeatures(tibble::tibble())
           rescoring(NULL)
+          # A metadata-only ORB has nothing to wait for. Otherwise NULL is
+          # also the selector's initial value before the browser connects.
+          results_loaded(!length(listResultSources(results_root)))
           return()
         }
       }
@@ -113,6 +117,7 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
         results_root = results_root,
         result_dirs = result_dirs()
       ))
+      results_loaded(TRUE)
     },
     ignoreInit = FALSE
   )
@@ -159,6 +164,7 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
     queryData = queryData,
     topFeatures = topFeatures,
     rescoring = rescoring,
+    results_loaded = results_loaded,
     available_species = available_species,
     filtered_top_features = filtered_top_features,
     loadDrugClassMapRec = loadDrugClassMapRec
@@ -208,6 +214,14 @@ syncSpeciesSelection <- function(input, session, core, metadata_choices,
       shiny::freezeReactiveValue(input, metadata_id)
       shiny::updateSelectizeInput(session, metadata_id, selected = selected)
     }
+  })
+  session$output$orb_model_status <- shiny::renderUI({
+    model_tabs <- c("model_perf_tab", "Bug/Drug feature comparison", "Model holdouts", "Network")
+    if (!isTRUE(input$tabselected %in% model_tabs) || !core$results_loaded()) return(NULL)
+    species <- active()
+    if (!length(species) || species %in% core$available_species()) return(NULL)
+    shiny::div(class = "note-box", role = "status",
+      "No fitted models available for this ORB")
   })
   invisible(active)
 }
