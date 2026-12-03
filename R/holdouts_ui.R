@@ -141,8 +141,9 @@ crossModelComparisonUI <- function(id) {
                     ns("cross_model_feature_importance_plot"),
                     height = "100%"
                   ),
+                  # Scrolls when the heatmap is taller than its box.
                   style = paste0(
-                    "padding: 0; height: 400px;",
+                    "padding: 0; height: 400px; overflow-y: auto;",
                     " border: 1px solid lightgray;"
                   )
                 ),

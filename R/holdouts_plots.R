@@ -358,7 +358,8 @@ holdoutFeatureEmptyMessage <- function(drug, cross_model) {
 #' models for each feature type, relative to the most important feature of
 #' that group and type. Color shows direction (amber toward resistant, blue
 #' toward susceptible) and depth shows importance. Gray cells are features not
-#' among that group's top features.
+#' among that group's top features. Features top in the most groups come
+#' first, then those with the higher mean importance; every row is labeled.
 #'
 #' @param top_data Top-features tibble from loadTopFeat().
 #' @param bug Species code(s) to include.
@@ -380,9 +381,6 @@ makeCrossModelFeatureImportancePlot <- function(
   if (!nrow(tbl)) {
     return(NULL)
   }
-  # Rows grouped by feature type, then by group, most important first, so each
-  # group's top features of each type sit together.
-  tbl <- tbl[order(tbl$feature_type, tbl$group, -tbl$importance), ]
   row_id <- paste0(tbl$feature, " (", tbl$feature_type, ")")
   rows <- unique(row_id)
   groups <- sort(unique(tbl$group))
@@ -395,6 +393,11 @@ makeCrossModelFeatureImportancePlot <- function(
   } else {
     tbl$importance
   }
+  # Features top in the most groups first, then by mean importance.
+  ord <- .heatmap_row_order(z)
+  z <- z[ord, , drop = FALSE]
+  rows <- rows[ord]
+  idx[, 1] <- match(idx[, 1], ord)
 
   group_label <- .holdout_label(tbl$group, .holdout_group_names(names, cross_model))
   hover <- matrix(NA_character_, length(rows), length(groups))
@@ -441,11 +444,13 @@ makeCrossModelFeatureImportancePlot <- function(
     zmin = color$zmin, zmax = color$zmax,
     colorbar = color$colorbar,
     hoverongaps = FALSE,
-    hoverinfo = "text"
+    hoverinfo = "text",
+    # Tall enough to label every row; the box around it scrolls.
+    height = .heatmap_height(length(rows))
   ) |>
     plotly::layout(
-      xaxis = list(title = "", tickangle = -45, side = "top"),
-      yaxis = list(title = "", autorange = "reversed"),
+      xaxis = .heatmap_xaxis(),
+      yaxis = .heatmap_yaxis(),
       plot_bgcolor = "#eeeeee",
       margin = list(l = 260, b = 20, t = 80)
     )

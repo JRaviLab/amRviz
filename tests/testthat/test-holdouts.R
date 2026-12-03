@@ -104,6 +104,20 @@ test_that("the feature heatmap colors by direction", {
   expect_true(any(z > 0, na.rm = TRUE))
 })
 
+test_that("the feature heatmap lists features top in more groups first", {
+  p <- plotly::plotly_build(makeCrossModelFeatureImportancePlot(
+    holdout_top(), "Sso", "AMG", "country", 5, names = list()
+  ))
+  trace <- p$x$data[[1]]
+  rows <- unlist(trace$y)
+  # tetA (genes) is a top gene in both AUS and GBR; the rest in AUS only.
+  expect_equal(rows[1], "tetA (genes)")
+  # Hover text stays on its own row after sorting.
+  hover <- matrix(unlist(trace$hovertext), nrow = length(rows))
+  expect_match(hover[1, 1], "tetA (genes)", fixed = TRUE)
+  expect_equal(p$x$layout$yaxis$dtick, 1)
+})
+
 test_that("holdoutFeatureRows drops the task and constant columns", {
   rows <- holdoutFeatureRows(holdout_top(), "Sso", "AMG", "country")
   expect_equal(nrow(rows), 4)
