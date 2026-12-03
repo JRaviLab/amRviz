@@ -608,9 +608,12 @@ makeFeatureImportTable <- function(feature_import_table) {
   )
   existing <- intersect(cols_priority, names(feature_import_table))
 
+  # Scientific notation for fractional numbers only; whole numbers such as
+  # seeds stay as they are.
+  fractional <- function(x) is.numeric(x) && any(x != round(x), na.rm = TRUE)
   feature_import_table <- feature_import_table |>
     dplyr::mutate(
-      dplyr::across(where(is.numeric), ~ formatC(.x, format = "e", digits = 3))
+      dplyr::across(where(fractional), ~ formatC(.x, format = "e", digits = 3))
     ) |>
     # dplyr::mutate(dplyr::across(
     #   dplyr::any_of("ARG_name"),
