@@ -616,8 +616,8 @@ makeCrossModelPerformancePlot <- function(perf_data, bug, drug, cross_model,
         },
         x = 0, font = list(size = 13)
       ),
-      xaxis = list(title = "Train data", side = "bottom"),
-      yaxis = list(title = "Test data", autorange = "reversed"),
+      xaxis = list(title = "Train data", side = "bottom", dtick = 1),
+      yaxis = list(title = "Test data", autorange = "reversed", dtick = 1),
       plot_bgcolor = "#dddddd",
       margin = list(l = 100, b = 60, t = 50)
     )
