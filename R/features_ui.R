@@ -38,7 +38,8 @@ featureImportanceUI <- function(id) {
         width = 4,
         style = "height: 80px; display: flex; align-items: center;",
         shiny::div(
-          shiny::sliderInput(inputId = ns("top_n_features"), label = "Top features (per model)", min = 0, max = 100, value = 10)
+          # Capped at 30 so the heatmap stays readable with every row labeled.
+          shiny::sliderInput(inputId = ns("top_n_features"), label = "Top features (per model)", min = 1, max = 30, value = 10)
         )
       )
     ),
@@ -98,7 +99,8 @@ featureImportanceUI <- function(id) {
               ),
               shiny::column(
                 width = 6,
-                style = "padding: 0; height: 600px; border: 1px solid lightgray;",
+                # Scrolls when the heatmap is taller than its box.
+                style = "padding: 0; height: 600px; overflow-y: auto; border: 1px solid lightgray;",
                 plotly::plotlyOutput(ns("across_bug_feature_importance_plot"), height = "100%", width = "100%")
               ),
               shiny::column(
@@ -172,7 +174,8 @@ featureImportanceUI <- function(id) {
               shiny::column(
                 width = 6, style = "padding: 0;",
                 plotly::plotlyOutput(ns("across_drug_feature_importance_plot"), height = "100%"),
-                style = "padding: 0; height: 600px; border: 1px solid lightgray;"
+                # Scrolls when the heatmap is taller than its box.
+                style = "padding: 0; height: 600px; overflow-y: auto; border: 1px solid lightgray;"
               ),
               shiny::column(
                 width = 6,

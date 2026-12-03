@@ -1,10 +1,10 @@
 # Feature importance visualisations.
 
 
-#' Rank wide importance rows and convert to a labelled matrix
+#' Wide importance rows as a feature x group matrix, most shared first
 #'
-#' Orders rows by coverage (number of non-NA groups) then peak importance, drops
-#' the scratch ranking columns, and returns a feature x group numeric matrix.
+#' Rows are ordered by .heatmap_row_order(): features in the most groups
+#' first, then by mean importance across those groups.
 #'
 #' @param vi_wider Wide importance tibble with a `cluster_name` column.
 #' @param group_cols Names of the group (value) columns.
@@ -12,17 +12,29 @@
 #' @keywords internal
 #' @noRd
 .vi_matrix <- function(vi_wider, group_cols) {
-  vi_wider |>
-    dplyr::rowwise() |>
-    dplyr::mutate(
-      .n = sum(!is.na(c_across(all_of(group_cols)))),
-      .mx = max(c_across(all_of(group_cols)), na.rm = TRUE)
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::arrange(dplyr::desc(.data$.n), dplyr::desc(.data$.mx)) |>
-    dplyr::select(-c(".n", ".mx")) |>
+  z <- vi_wider |>
+    dplyr::select("cluster_name", dplyr::all_of(group_cols)) |>
     tibble::column_to_rownames("cluster_name") |>
     as.matrix()
+  z[.heatmap_row_order(z), , drop = FALSE]
+}
+
+
+#' Heatmap columns with similar importance patterns next to each other
+#'
+#' Hierarchical clustering (average linkage) of the columns on their
+#' importance, with a feature missing from a column counted as 0.
+#'
+#' @param z Feature x group importance matrix.
+#' @return Column indices in display order; unchanged for two columns or fewer.
+#' @keywords internal
+#' @noRd
+.heatmap_col_order <- function(z) {
+  if (ncol(z) <= 2) {
+    return(seq_len(ncol(z)))
+  }
+  z[is.na(z)] <- 0
+  stats::hclust(stats::dist(t(z)), method = "average")$order
 }
 
 
@@ -271,8 +283,9 @@ featureImportanceTable <- function(data, bug, amr_drug, model_scale, data_type_,
 #' follows every control the heatmap does. Columns that only identify the run
 #' or are the same on every row after the filter are left out (`task_id`,
 #' `shuffled`, `strat_label`, `strat_value`, `strat_value_test`, `cross_test`,
-#' `species_label`, `metadata_path`), and drugs and classes are named in full,
-#' as "gentamicin (GEN)".
+#' `species_label`, `metadata_path`), drugs and classes are named in full, as
+#' "gentamicin (GEN)", and `Sign` becomes `direction` ("Resistant" or
+#' "Susceptible").
 #'
 #' @inheritParams featureImportanceTable
 #' @param names Name lookups from amrNames().
@@ -294,6 +307,15 @@ featureImportanceRows <- function(data, bug, amr_drug, model_scale, data_type_,
     rows$cluster_name <- NULL
   }
   rows$drug_or_class <- .amr_label(rows$drug_or_class, names$drug)
+  # A direction instead of amRml's Sign, as on the Holdouts tab: "NEG" points
+  # to Resistant and "POS" to Susceptible.
+  if ("Sign" %in% names(rows)) {
+    rows$direction <- dplyr::case_when(
+      rows$Sign == "NEG" ~ "Resistant",
+      rows$Sign == "POS" ~ "Susceptible"
+    )
+    rows$Sign <- NULL
+  }
   rows |>
     dplyr::select(-dplyr::any_of(c(
       "task_id", "shuffled", "strat_label", "strat_value", "strat_value_test",
@@ -307,7 +329,9 @@ featureImportanceRows <- function(data, bug, amr_drug, model_scale, data_type_,
 #' Draws featureImportanceTable(): top features across bugs (across_bug) or
 #' drugs (across_drug), relative to each group's most important feature.
 #' Feature labels come from an annotation join when available, otherwise the
-#' raw Variable id.
+#' raw Variable id. Features in the most groups come first, then those with
+#' the higher mean importance, and every row is labeled. Across drugs, drugs
+#' with similar importance patterns sit together (hierarchical clustering).
 #'
 #' @inheritParams featureImportanceTable
 #' @param annotated_dir,amrdata_root Currently unused; kept for call-site
@@ -376,6 +400,8 @@ makeFeatureImportancePlot <- function(
     }
 
     vi_mat <- .vi_matrix(vi_wider, group_cols)
+    # Drugs with similar importance patterns side by side.
+    vi_mat <- vi_mat[, .heatmap_col_order(vi_mat), drop = FALSE]
   }
 
   if (!exists("vi_mat") || !length(vi_mat)) {
@@ -402,11 +428,13 @@ makeFeatureImportancePlot <- function(
       "<b>Feature:</b> %{y}<br>",
       "<b>Group:</b> %{x}<br>",
       "<b>Importance:</b> %{z:.2f} of the top feature<extra></extra>"
-    )
+    ),
+    # Tall enough to label every row; the box around it scrolls.
+    height = .heatmap_height(nrow(vi_mat), min = 600)
   ) |>
     plotly::layout(
-      xaxis = list(title = "", tickangle = -45, side = "top"),
-      yaxis = list(title = "", autorange = "reversed"),
+      xaxis = .heatmap_xaxis(),
+      yaxis = .heatmap_yaxis(),
       margin = list(l = 200, b = 20, t = 80)
     )
 }
@@ -576,7 +604,7 @@ makeFeatureImportTable <- function(feature_import_table) {
     # "COG", "COG_name","COG_description", 
     # "ARG_name", "ARG_description",
     "Gene", "Annotation", "accession",
-    "feature_type", "feature_subtype", "Importance"
+    "feature_type", "feature_subtype", "Importance", "direction"
   )
   existing <- intersect(cols_priority, names(feature_import_table))
 

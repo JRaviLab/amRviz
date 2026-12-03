@@ -119,3 +119,51 @@ test_that("drugs and classes are named in full in the heatmap and table", {
   expect_equal(unique(rows$drug_or_class), "ampicillin (AMP)")
   expect_equal(.amr_choices(c("AMG", "XYZ"), names$drug), c(`aminoglycosides (AMG)` = "AMG", XYZ = "XYZ"))
 })
+
+# ── heatmap layout and direction (second review on #66) ─────────────────────
+
+test_that("the feature table shows a direction instead of Sign", {
+  top <- suppressMessages(loadTopFeat(verbose = FALSE))
+  rows <- featureImportanceRows(
+    top, "Sso", "AMP", "genes", "binary", 5, "across_drug", names = list()
+  )
+  expect_false("Sign" %in% names(rows))
+  expect_true(all(rows$direction %in% c("Resistant", "Susceptible")))
+  signs <- tibble::tibble(Sign = c("NEG", "POS"))
+  expect_equal(
+    dplyr::case_when(signs$Sign == "NEG" ~ "Resistant", signs$Sign == "POS" ~ "Susceptible"),
+    c("Resistant", "Susceptible")
+  )
+})
+
+test_that("feature heatmap lists features in more drugs first, every row labeled", {
+  top <- suppressMessages(loadTopFeat(verbose = FALSE))
+  sso <- top[top$species == "Sso", ]
+  drugs <- c("AMP", "TET", "CIP")
+  w <- plotly::plotly_build(makeFeatureImportancePlot(
+    sso, "Sso", drugs, "genes", "binary", 10, "across_drug", names = list()
+  ))
+  trace <- w$x$data[[1]]
+  z <- as.matrix(trace$z)
+  n <- rowSums(!is.na(z))
+  expect_false(is.unsorted(rev(n)))
+  expect_equal(w$x$layout$yaxis$dtick, 1)
+  expect_gte(w$x$layout$height, nrow(z) * .HEATMAP_ROW_PX)
+})
+
+test_that(".heatmap_col_order puts columns with similar patterns together", {
+  z <- cbind(a = c(1, 1, NA), b = c(NA, NA, 1), c = c(0.9, 1, NA))
+  ord <- colnames(z)[.heatmap_col_order(z)]
+  expect_equal(abs(match("a", ord) - match("c", ord)), 1)
+  expect_equal(.heatmap_col_order(z[, 1:2]), 1:2)
+})
+
+test_that("feature heatmaps scroll and the slider is capped", {
+  html <- as.character(featureImportanceUI("features"))
+  for (id in c("across_bug_feature_importance_plot", "across_drug_feature_importance_plot")) {
+    box <- regmatches(html, regexpr(paste0('<div[^>]*overflow-y: auto[^>]*>\\s*<div[^>]*id="features-', id), html))
+    expect_length(box, 1)
+  }
+  expect_match(html, 'data-min="1"', fixed = TRUE)
+  expect_match(html, 'data-max="30"', fixed = TRUE)
+})
