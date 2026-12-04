@@ -41,7 +41,7 @@ networkUI <- function(id) {
           shiny::selectInput(
             inputId = ns("network_bug_id"),
             label = shiny::tags$label(help("Bug", "Choose the species to display."), style = "font-size: 15px;"),
-            choices = character(0),
+            choices = c("Choose a bug" = ""),
             multiple = FALSE,
             selectize = TRUE,
             width = "100%"

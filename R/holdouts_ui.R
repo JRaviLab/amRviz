@@ -19,7 +19,7 @@ crossModelComparisonUI <- function(id) {
           shiny::selectInput(
             inputId = ns("bug_cross_model_comparison_id"),
             label = shiny::tags$label("Bug", style = "font-size: 15px;"),
-            choices = character(0),
+            choices = c("Choose a bug" = ""),
             multiple = FALSE,
             selectize = TRUE,
             width = "100%"

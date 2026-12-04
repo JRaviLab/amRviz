@@ -135,7 +135,9 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
       dplyr::filter(!(.data$species %in% c("cross", "MDR"))) |>
       dplyr::distinct(.data$species, .data$species_label)
     choices <- pairs$species
-    names(choices) <- gsub("_", " ", pairs$species_label)
+    labels <- gsub("_", " ", pairs$species_label)
+    if (is.null(results_root)) labels <- paste0(labels, " (demo)")
+    names(choices) <- labels
     choices <- sort(choices)
     if (length(default_species)) {
       choices <- choices[order(!choices %in% default_species)]
@@ -181,14 +183,21 @@ syncSpeciesSelection <- function(input, session, core, metadata_choices,
     if (nrow(orbs)) orbs$dataset_id[1] else NA_character_
   }, character(1))
   active <- shiny::reactiveVal(default_species)
-  model_ids <- c("model_perf-bug_perf_id", "features-bug_search_amr_across_drug",
-    "features-bug_search_amr_across_bug",
-    "holdouts-bug_cross_model_comparison_id", "network-network_bug_id")
+  model_tabs <- c(
+    "model_perf-bug_perf_id" = "model_perf_tab",
+    "features-bug_search_amr_across_drug" = "Bug/Drug feature comparison",
+    "holdouts-bug_cross_model_comparison_id" = "Model holdouts",
+    "network-network_bug_id" = "Network"
+  )
+  model_ids <- names(model_tabs)
   metadata_id <- "metadata-bug_metadata_id"
   for (id in c(metadata_id, model_ids)) {
     local({
       selector <- id
       shiny::observeEvent(input[[selector]], {
+        tab <- if (identical(selector, metadata_id)) "Metadata" else model_tabs[[selector]]
+        initializing <- identical(selector, metadata_id) && !length(active())
+        if (!identical(input$tabselected, tab) && !initializing) return()
         value <- input[[selector]]
         if (identical(selector, metadata_id)) {
           value <- metadata_species[match(value, unname(metadata_choices))]
@@ -208,6 +217,9 @@ syncSpeciesSelection <- function(input, session, core, metadata_choices,
         shiny::updateSelectizeInput(session, id, selected = selected)
       }
     }
+    current_metadata <- shiny::isolate(input[[metadata_id]])
+    current_species <- unname(metadata_species[match(current_metadata, unname(metadata_choices))])
+    if (identical(current_species, species)) return()
     selected <- unname(metadata_choices[match(species, metadata_species)])
     if (length(selected) && !is.na(selected) &&
         !identical(shiny::isolate(input[[metadata_id]]), selected)) {
@@ -216,8 +228,7 @@ syncSpeciesSelection <- function(input, session, core, metadata_choices,
     }
   })
   session$output$orb_model_status <- shiny::renderUI({
-    model_tabs <- c("model_perf_tab", "Bug/Drug feature comparison", "Model holdouts", "Network")
-    if (!isTRUE(input$tabselected %in% model_tabs) || !core$results_loaded()) return(NULL)
+    if (!isTRUE(input$tabselected %in% unname(model_tabs)) || !core$results_loaded()) return(NULL)
     species <- active()
     if (!length(species) || species %in% core$available_species()) return(NULL)
     shiny::div(class = "note-box", role = "status",

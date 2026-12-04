@@ -7,17 +7,14 @@
 launchAMRDashboard(
   results_root = NULL,
   amrdata_root = NULL,
-  auto_discover = TRUE
+  auto_discover = FALSE
 )
 }
 \arguments{
 \item{results_root}{File path to a folder holding amRml results: an amRdata
 ORB with amRml runs inside it (at \verb{\{orb\}/amRml/\{run\}/}), or a folder
 of ORBs (such as the amRdata data folder). If \code{NULL} (default), the
-application opens the newest completed ORB found in BiocFileCache or nearby suite data directories,
-or the bundled demo when none are available. Other completed
-ORBs remain available in the dashboard's existing selectors; the latest
-ready model run per ORB is loaded by default.
+application opens the bundled demo unless discovery is enabled.
 Must be an existing directory containing a readable ORB manifest
 and its metadata file. Extract ZIP archives before supplying a path.}
 
@@ -27,11 +24,10 @@ annotation parquets (e.g. \code{cluster_feature.parquet},
 when present; otherwise annotation-based features are disabled.}
 
 \item{auto_discover}{Look for completed ORBs when \code{results_root}
-is \code{NULL}. Searches \code{data/} in the working directory and
-\code{amRdata/data}, \code{amRml/data}, and \code{amRviz/data} under the working
-directory or its parent, plus \code{~/amRdata/data}. Visualization-only
-ORBs with ready amRviz results are also eligible. Set to \code{FALSE}
-to use the bundled demo explicitly.}
+is \code{NULL}. Set to \code{TRUE} to search BiocFileCache and nearby suite data
+directories for completed ORBs, including visualization-only bundles
+with ready amRviz results. The newest ORB is selected and the latest
+ready model run per ORB is loaded. Falls back to the demo if none are found.}
 }
 \value{
 A Shiny application object

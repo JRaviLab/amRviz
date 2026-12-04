@@ -48,17 +48,6 @@ featureImportanceServer <- function(id, core, results_root = NULL,
       )
     })
 
-    # Refresh the across-bug selector when the user toggles drug vs drug-class.
-    shiny::observeEvent(input$across_bug_id, {
-      choices <- core$available_species()
-      shiny::updateSelectInput(
-        session,
-        inputId  = "bug_search_amr_across_bug",
-        choices  = choices,
-        selected = choices
-      )
-    })
-
     # Recompute drug/class options for the across-bug view when any filter changes.
     shiny::observeEvent(
       c(

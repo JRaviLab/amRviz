@@ -6,11 +6,7 @@
 #' @param results_root File path to a folder holding amRml results: an amRdata
 #'        ORB with amRml runs inside it (at `{orb}/amRml/{run}/`), or a folder
 #'        of ORBs (such as the amRdata data folder). If `NULL` (default), the
-#'        application opens the newest completed ORB found in BiocFileCache
-#'        or nearby suite data directories,
-#'        or the bundled demo when none are available. Other completed
-#'        ORBs remain available in the dashboard's existing selectors; the latest
-#'        ready model run per ORB is loaded by default.
+#'        application opens the bundled demo unless discovery is enabled.
 #'        Must be an existing directory containing a readable ORB manifest
 #'        and its metadata file. Extract ZIP archives before supplying a path.
 #' @param amrdata_root File path to the root directory containing amRdata
@@ -18,11 +14,10 @@
 #'        `gene_names.parquet`). If `NULL` (default), `~/amRdata/data` is used
 #'        when present; otherwise annotation-based features are disabled.
 #' @param auto_discover Look for completed ORBs when `results_root`
-#'        is `NULL`. Searches `data/` in the working directory and
-#'        `amRdata/data`, `amRml/data`, and `amRviz/data` under the working
-#'        directory or its parent, plus `~/amRdata/data`. Visualization-only
-#'        ORBs with ready amRviz results are also eligible. Set to `FALSE`
-#'        to use the bundled demo explicitly.
+#'        is `NULL`. Set to `TRUE` to search BiocFileCache and nearby suite data
+#'        directories for completed ORBs, including visualization-only bundles
+#'        with ready amRviz results. The newest ORB is selected and the latest
+#'        ready model run per ORB is loaded. Falls back to the demo if none are found.
 #'
 #' @return A Shiny application object
 #' @export
@@ -34,7 +29,7 @@
 #'   shiny::runApp(app)
 #' }
 launchAMRDashboard <- function(results_root = NULL,
-                               amrdata_root = NULL, auto_discover = TRUE) {
+                               amrdata_root = NULL, auto_discover = FALSE) {
   if (!is.logical(auto_discover) || length(auto_discover) != 1L || is.na(auto_discover)) {
     stop("`auto_discover` must be TRUE or FALSE.", call. = FALSE)
   }
@@ -61,7 +56,7 @@ launchAMRDashboard <- function(results_root = NULL,
   if (!is.null(results_root)) {
     if (!is.character(results_root) || length(results_root) != 1L ||
         is.na(results_root) || !nzchar(trimws(results_root))) {
-      stop("`results_root` must be a single non-empty directory path or NULL for automatic discovery.",
+      stop("`results_root` must be a single non-empty directory path or NULL.",
         call. = FALSE)
     }
     results_root <- path.expand(results_root)
@@ -210,7 +205,7 @@ launchAMRDashboard <- function(results_root = NULL,
       class = "amr-app-header",
       shiny::tags$div(
         class = "amr-app-header-title",
-        "amRviz"
+        if (is.null(results_root)) "amRviz · Demo data" else "amRviz"
       ),
       shiny::tags$div(
         class = "amr-app-header-logo",
@@ -323,6 +318,10 @@ launchAMRDashboard <- function(results_root = NULL,
     core <- setupServerCore(results_root, result_dirs, default_species)
 
     # Metadata tab
+    metadata_choices <- metadata_choices %||% listMetadataSpecies(results_root)
+    if (is.null(results_root) && length(metadata_choices)) {
+      names(metadata_choices) <- paste0(names(metadata_choices), " (demo)")
+    }
     metadataServer("metadata", results_root, metadata_choices = metadata_choices)
 
     # Model Performance + Performance overview tabs (includes the bug/class/drug
@@ -341,8 +340,7 @@ launchAMRDashboard <- function(results_root = NULL,
     # Query data + top-features tables and CSV downloads
     queryDataServer("query", core)
 
-    syncSpeciesSelection(input, session, core, metadata_choices %||%
-      listMetadataSpecies(results_root), default_species)
+    syncSpeciesSelection(input, session, core, metadata_choices, default_species)
   }
 
   # Register inst/app/www/ so images and CSS are served from the package
