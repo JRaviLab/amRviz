@@ -65,3 +65,25 @@ test_that("makeMetadataSankey respects max_classes parameter", {
   result <- makeMetadataSankey(df, max_classes = 2)
   expect_s3_class(result, "htmlwidget")
 })
+
+test_that("the Sankey keeps records with no host or isolation source", {
+  # Country A has no host or source recorded; dropping those records would
+  # drop the country from the Sankey.
+  df <- data.frame(
+    genome_drug.resistant_phenotype = c("Resistant", "Susceptible", "Resistant"),
+    genome_drug.antibiotic = c("ampicillin", "ampicillin", "ampicillin"),
+    genome.isolation_country = c("Australia", "Australia", "France"),
+    genome.host_common_name = c(NA, "", "Human"),
+    genome.isolation_source = c(NA, NA, "blood"),
+    drug_class = "PEN",
+    stringsAsFactors = FALSE
+  )
+  flow <- metadataSankey(df)
+  labels <- split(flow$nodes$label, flow$nodes$tier)
+  expect_setequal(labels$country, c("Australia", "France"))
+  expect_true(.SANKEY_MISSING %in% labels$host)
+  expect_true(.SANKEY_MISSING %in% labels$source)
+  # Every record reaches the last tier.
+  to_source <- flow$links[startsWith(flow$links$to, "source:"), ]
+  expect_equal(sum(to_source$records), 3)
+})
