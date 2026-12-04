@@ -233,7 +233,7 @@
     cross_test = mode$cross_test %in% TRUE,
     LOO = mode$LOO
   )
-  unknown <- unique(m$mode_id[is.na(mode$mode_id)])
+  unknown <- unique(m$mode_id[is.na(mode$mode_id) & m$unit %in% .AMRML_UNITS])
   if (length(unknown) && isTRUE(verbose)) {
     message("Skipping amRml modes amRviz doesn't know: ", toString(unknown))
   }
@@ -291,6 +291,7 @@
 #' @noRd
 .load_amrml_top <- function(run_dir, verbose = TRUE) {
   models <- .amrml_models(run_dir, verbose)
+  if (!nrow(models)) return(tibble::tibble())
   real <- models$task_id[!models$shuffled %in% TRUE]
   .amrml_rows(
     .read_top_features(run_dir, real, verbose),
@@ -311,8 +312,9 @@
 #' @noRd
 .read_top_features <- function(run_dir, task_ids, verbose = TRUE,
                                n = .AMRML_TOP_N) {
+  if (!length(task_ids)) return(tibble::tibble())
   path <- .amrml_table_path(run_dir, "importance")
-  if (is.na(path) || !file.exists(path) || !length(task_ids)) {
+  if (is.na(path) || !file.exists(path)) {
     if (isTRUE(verbose) && !is.na(path)) message("File not found: ", path)
     return(tibble::tibble())
   }

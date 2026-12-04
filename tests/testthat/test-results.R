@@ -198,3 +198,15 @@ test_that("the demo data is an ORB with an amRml run", {
   expect_false(any(perf$shuffled))
   expect_gt(nrow(loadTopFeat(verbose = FALSE)), 0)
 })
+
+test_that("zero-model runs produce no importance warnings or missing-file messages", {
+  mp <- make_orb(withr::local_tempdir())
+  run <- make_amrml_run(file.path(dirname(mp), "amRml", "empty"))
+  tasks_path <- file.path(run, "results", "tasks.parquet")
+  tasks <- arrow::read_parquet(tasks_path)
+  arrow::write_parquet(tasks[0, ], tasks_path)
+  unlink(file.path(run, "results", "importance.parquet"))
+  expect_no_condition(top <- .load_amrml_top(run))
+  expect_equal(nrow(top), 0L)
+  expect_no_condition(.read_top_features(run, character()))
+})

@@ -43,7 +43,7 @@ modelPerfUI <- function(id) {
             shiny::fluidPage(
               shiny::tags$p(
                 style = "color: #555; font-size: 10px; padding-top: 10px;",
-                "Only baseline models from all the available species. ",
+                "Only baseline models from the selected species. ",
                 "Left: MCC distribution per species and molecular scale. ",
                 "Right: median MCC by drug class across species, ",
                 "molecular scale, and data encoding."

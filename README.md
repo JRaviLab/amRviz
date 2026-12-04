@@ -60,8 +60,11 @@ devtools::install_github("JRaviLab/amRviz")
 ``` r
 library(amRviz)
 
-# Launch with built-in Shigella sonnei demo data
+# Open the bundled Shigella sonnei demo
 launchAMRDashboard()
+
+# Discover completed ORBs in the registry or nearby suite data folders
+launchAMRDashboard(auto_discover = TRUE)
 
 # Launch with your own amRml output
 launchAMRDashboard(results_root = "/path/to/your/orb")
@@ -176,8 +179,7 @@ amRviz reads an **amRdata** ORB and the **amRml** runs saved inside it:
     `manifest.json`.
 -   Runs are read only from inside an ORB, at `{orb}/amRml/{run}/`. Pass
     `results_root` an ORB or a folder of ORBs (such as the amRdata data
-    folder) to `launchAMRDashboard()` to load your own data. Without this argument the dashboard loads the bundled demo
-    data.
+    folder) to `launchAMRDashboard()` to load your own data. By default the dashboard opens the bundled demo. Set `auto_discover = TRUE` to open the newest completed ORB from the shared registry or nearby suite data directories and list other completed ORBs in the selectors.
 -   The bundled demo data is a small copy of a *Shigella sonnei* ORB
     with one amRml run, made by `data-raw/demo_orb.R`.
 

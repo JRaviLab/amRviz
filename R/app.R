@@ -6,11 +6,18 @@
 #' @param results_root File path to a folder holding amRml results: an amRdata
 #'        ORB with amRml runs inside it (at `{orb}/amRml/{run}/`), or a folder
 #'        of ORBs (such as the amRdata data folder). If `NULL` (default), the
-#'        application uses the demo ORB bundled with the package.
+#'        application opens the bundled demo unless discovery is enabled.
+#'        Must be an existing directory containing a readable ORB manifest
+#'        and its metadata file. Extract ZIP archives before supplying a path.
 #' @param amrdata_root File path to the root directory containing amRdata
 #'        annotation parquets (e.g. `cluster_feature.parquet`,
 #'        `gene_names.parquet`). If `NULL` (default), `~/amRdata/data` is used
 #'        when present; otherwise annotation-based features are disabled.
+#' @param auto_discover Look for completed ORBs when `results_root`
+#'        is `NULL`. Set to `TRUE` to search BiocFileCache and nearby suite data
+#'        directories for completed ORBs, including visualization-only bundles
+#'        with ready amRviz results. The newest ORB is selected and the latest
+#'        ready model run per ORB is loaded. Falls back to the demo if none are found.
 #'
 #' @return A Shiny application object
 #' @export
@@ -22,7 +29,55 @@
 #'   shiny::runApp(app)
 #' }
 launchAMRDashboard <- function(results_root = NULL,
-                               amrdata_root = NULL) {
+                               amrdata_root = NULL, auto_discover = FALSE) {
+  if (!is.logical(auto_discover) || length(auto_discover) != 1L || is.na(auto_discover)) {
+    stop("`auto_discover` must be TRUE or FALSE.", call. = FALSE)
+  }
+  metadata_choices <- result_sources <- selected_sources <- default_species <- NULL
+  if (is.null(results_root) && auto_discover) {
+    orbs <- .completed_registered_orbs()
+    if (nrow(orbs)) {
+      results_root <- orbs$orb_dir[1]
+      default_species <- orbs$dataset_id[1]
+      choices <- .orb_choices(orbs)
+      metadata_choices <- choices[match(orbs$metadata_path, choices)]
+      result_sources <- .registered_result_sources(orbs)
+      # Model-tab species selectors are populated from loaded results. Load
+      # one latest run per ORB so every discovered species can be selected.
+      selected_sources <- unname(result_sources[
+        !duplicated(dirname(dirname(result_sources)))
+      ])
+      message("Opening newest completed ORB: ", orbs$label[1], " (", results_root,
+        "). Other discovered ORBs are available in the dashboard selectors.")
+    } else {
+      message("No completed ORBs found; using the bundled demo.")
+    }
+  }
+  if (!is.null(results_root)) {
+    if (!is.character(results_root) || length(results_root) != 1L ||
+        is.na(results_root) || !nzchar(trimws(results_root))) {
+      stop("`results_root` must be a single non-empty directory path or NULL.",
+        call. = FALSE)
+    }
+    results_root <- path.expand(results_root)
+    if (!file.exists(results_root)) {
+      stop("`results_root` does not exist: ", results_root, call. = FALSE)
+    }
+    if (!dir.exists(results_root)) {
+      if (grepl("[.]zip$", results_root, ignore.case = TRUE)) {
+        stop("`results_root` is a ZIP archive. Extract it first, then supply the extracted ORB directory or its parent folder.",
+          call. = FALSE)
+      }
+      stop("`results_root` must be a directory, not a file: ", results_root,
+        call. = FALSE)
+    }
+    results_root <- normalizePath(results_root, winslash = "/", mustWork = TRUE)
+    if (!nrow(.list_available_orbs(.find_orb_manifests(results_root)))) {
+      stop("No readable ORB found under `results_root`: ", results_root,
+        ". Supply an ORB directory or a folder containing ORBs, with a valid manifest and its metadata file.",
+        call. = FALSE)
+    }
+  }
   # Default amrdata_root: ~/amRdata/data if it exists
   if (is.null(amrdata_root)) {
     default_amrdata <- file.path(path.expand("~"), "amRdata", "data")
@@ -150,7 +205,7 @@ launchAMRDashboard <- function(results_root = NULL,
       class = "amr-app-header",
       shiny::tags$div(
         class = "amr-app-header-title",
-        "amRviz"
+        if (is.null(results_root)) "amRviz · Demo data" else "amRviz"
       ),
       shiny::tags$div(
         class = "amr-app-header-logo",
@@ -161,6 +216,7 @@ launchAMRDashboard <- function(results_root = NULL,
       id = "tabselected",
       selected = "home",
       title = "",
+      header = shiny::uiOutput("orb_model_status"),
       # 2. Home icon tab (right of AMR dashboard)
       shiny::tabPanel(
         title = shiny::icon("home", class = "home-tab-icon"),
@@ -254,14 +310,19 @@ launchAMRDashboard <- function(results_root = NULL,
   ## Server
   server <- function(input, output, session) {
     # Result folders chosen on the Query Data tab (user mode only).
-    result_dirs <- resultsSourceServer("source", results_root)
+    result_dirs <- resultsSourceServer("source", results_root,
+      result_sources = result_sources, selected_sources = selected_sources)
 
     # ML results shared by the model tabs. `core` is a named list of reactive
     # accessors; each tab module fills its own selectors from it.
-    core <- setupServerCore(results_root, result_dirs)
+    core <- setupServerCore(results_root, result_dirs, default_species)
 
     # Metadata tab
-    metadataServer("metadata", results_root)
+    metadata_choices <- metadata_choices %||% listMetadataSpecies(results_root)
+    if (is.null(results_root) && length(metadata_choices)) {
+      names(metadata_choices) <- paste0(names(metadata_choices), " (demo)")
+    }
+    metadataServer("metadata", results_root, metadata_choices = metadata_choices)
 
     # Model Performance + Performance overview tabs (includes the bug/class/drug
     # cascading selector observers).
@@ -278,6 +339,8 @@ launchAMRDashboard <- function(results_root = NULL,
 
     # Query data + top-features tables and CSV downloads
     queryDataServer("query", core)
+
+    syncSpeciesSelection(input, session, core, metadata_choices, default_species)
   }
 
   # Register inst/app/www/ so images and CSS are served from the package

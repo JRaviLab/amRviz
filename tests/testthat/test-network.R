@@ -362,3 +362,29 @@ test_that("the Network tab explains feature types absent from raw results", {
     expect_error(output$drug_feature_network, "No features match the selected types and filters.", fixed = TRUE)
   })
 })
+
+
+test_that("v1 dyad IDs are stable cluster pairs, including fused genes and orphans", {
+  dir <- withr::local_tempdir()
+  metadata <- make_dyad_orb(dir)
+  native <- tibble::tibble(
+    protein = c("fig|1.peg.1", "fig|1.peg.1", "fig|1.peg.2", NA_character_),
+    gene = c("g1", "f1...f2", NA_character_, "gene_only"),
+    dyad_type = c("paired", "paired", "protein_only", "gene_only")
+  )
+  arrow::write_parquet(native, file.path(dir, "dyads.parquet"))
+  dyads <- .read_dyads(dir)
+  expect_identical(dyads$dyad_id, c("fig|1.peg.1|g1", "fig|1.peg.1|f1...f2",
+                                  "fig|1.peg.2|orphan", "orphan|gene_only"))
+  expect_identical(dyads$gene, c("g1", "f1~~~f2", NA_character_, "gene_only"))
+  other <- withr::local_tempdir()
+  arrow::write_parquet(native[4:1, ], file.path(other, "dyads.parquet"))
+  expect_identical(.read_dyads(other)$dyad_id, rev(dyads$dyad_id))
+  net <- networkTables(dyad_rows(metadata), "Sso", top_n = 10, include_dyads = TRUE)
+  expect_setequal(net$nodes$key[net$nodes$group == "dyad"], dyads$dyad_id[1:3])
+  expect_true(all(c(net$links$from, net$links$to) %in% net$nodes$id))
+  info <- stats::setNames(net$nodes$info, net$nodes$id)
+  expect_match(info[["dyad:fig|1.peg.1|g1"]], "Protein &lt;one&gt;", fixed = TRUE)
+  expect_match(info[["dyad:fig|1.peg.2|orphan"]], "fig|1.peg.2", fixed = TRUE)
+  expect_no_match(info[["dyad:fig|1.peg.2|orphan"]], "Gene ID")
+})

@@ -57,6 +57,78 @@
 }
 
 
+#' Manifests in nearby suite data directories
+#' @keywords internal
+#' @noRd
+.local_orb_manifests <- function(start = getwd()) {
+  suite <- c("amRdata", "amRml", "amRviz")
+  roots <- unique(c(
+    file.path(start, "data"),
+    file.path(start, suite, "data"),
+    file.path(dirname(start), suite, "data"),
+    path.expand("~/amRdata/data")
+  ))
+  unique(unlist(lapply(roots[dir.exists(roots)], .find_orb_manifests),
+    use.names = FALSE))
+}
+
+
+#' Completed ORBs from the registry and nearby suite data directories
+#' @keywords internal
+#' @noRd
+.completed_registered_orbs <- function(manifest_paths = c(
+    .registered_orb_manifests(), .local_orb_manifests())) {
+  paths <- manifest_paths[!is.na(manifest_paths) & file.exists(manifest_paths)]
+  paths <- unique(normalizePath(paths, winslash = "/", mustWork = TRUE))
+  paths <- paths[order(file.info(paths)$mtime, decreasing = TRUE)]
+  # Judge the latest manifest per directory before checking readiness: an
+  # interrupted rebuild must not fall back to an older ready marker.
+  paths <- paths[!duplicated(dirname(paths))]
+  orbs <- dplyr::bind_rows(lapply(paths, function(path) {
+    tryCatch(.describe_orb(path), error = function(e) NULL)
+  }))
+  if (!nrow(orbs)) return(.empty_orbs())
+  keep <- rep(FALSE, nrow(orbs))
+  for (i in seq_len(nrow(orbs))) {
+    manifest <- tryCatch(jsonlite::read_json(orbs$manifest_path[i]), error = function(e) NULL)
+    if (is.null(manifest)) next
+    artifact <- manifest$artifacts$amRml_input
+    ready <- identical(artifact$status, "ready")
+    # Visualization-only exports omit modeling inputs but retain ready viz
+    # tables. A building/failed ORB must still be skipped.
+    if (identical(artifact$status, "not_ready")) {
+      runs <- .orb_amrml_runs(orbs$orb_dir[i])
+      ready <- any(vapply(runs, function(run) {
+        identical(.amrml_manifest(run)$artifacts$amRviz_input$status, "ready")
+      }, logical(1)))
+    }
+    if (!ready) next
+    producer <- Filter(function(run) {
+      is.list(run) && !is.null(artifact$producer_run_id) &&
+        identical(run$run_id, artifact$producer_run_id)
+    }, manifest$runs %||% list())
+    if (length(producer) != 1L || !identical(producer[[1]]$status, "success")) next
+    keep[i] <- TRUE
+    finished <- tryCatch(as.POSIXct(producer[[1]]$finished_at), error = function(e) as.POSIXct(NA))
+    if (length(finished) == 1L && !is.na(finished)) orbs$modified[i] <- finished
+  }
+  orbs[keep, ] |>
+    dplyr::arrange(dplyr::desc(.data$modified))
+}
+
+
+#' Completed model runs across a discovered set of ORBs
+#' @keywords internal
+#' @noRd
+.registered_result_sources <- function(orbs) {
+  runs <- unique(unlist(lapply(orbs$orb_dir, .orb_amrml_runs), use.names = FALSE))
+  if (!length(runs)) return(character())
+  runs <- runs[order(file.info(file.path(runs, "manifest.json"))$mtime, decreasing = TRUE)]
+  labels <- vapply(runs, .amrml_run_label, character(1), USE.NAMES = FALSE)
+  stats::setNames(runs, make.unique(labels, " #"))
+}
+
+
 #' Manifests in a folder and the two levels below it
 #'
 #' Covers a folder that is an ORB, one that holds ORBs, and amRdata's data
