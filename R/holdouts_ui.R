@@ -110,8 +110,26 @@ crossModelComparisonUI <- function(id) {
                     style = "padding: 10px;",
                     shiny::sliderInput(
                       inputId = ns("cross_model_top_n_features"),
-                      label = "Top features",
-                      min = 0, max = 100, value = 10
+                      label = "Top features per feature type",
+                      min = 1, max = 50, value = 5
+                    )
+                  )
+                ),
+                shiny::column(
+                  width = 4,
+                  shiny::div(
+                    style = "padding: 10px;",
+                    shiny::radioButtons(
+                      inputId = ns("cross_model_comparison"),
+                      label = shiny::tags$label("Cross-train models across",
+                        style = "font-size: 15px;"
+                      ),
+                      choices = c(
+                        "Countries" = "country",
+                        "Time (5 yr intervals)" = "time"
+                      ),
+                      selected = "country",
+                      inline = TRUE
                     )
                   )
                 ),
@@ -141,8 +159,9 @@ crossModelComparisonUI <- function(id) {
                     ns("cross_model_feature_importance_plot"),
                     height = "100%"
                   ),
+                  # Scrolls when the heatmap is taller than its box.
                   style = paste0(
-                    "padding: 0; height: 400px;",
+                    "padding: 0; height: 400px; overflow-y: auto;",
                     " border: 1px solid lightgray;"
                   )
                 ),

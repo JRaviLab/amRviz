@@ -1,10 +1,10 @@
 # Feature importance visualisations.
 
 
-#' Rank wide importance rows and convert to a labelled matrix
+#' Wide importance rows as a feature x group matrix, most shared first
 #'
-#' Orders rows by coverage (number of non-NA groups) then peak importance, drops
-#' the scratch ranking columns, and returns a feature x group numeric matrix.
+#' Rows are ordered by .heatmap_row_order(): features in the most groups
+#' first, then by mean importance across those groups.
 #'
 #' @param vi_wider Wide importance tibble with a `cluster_name` column.
 #' @param group_cols Names of the group (value) columns.
@@ -12,49 +12,60 @@
 #' @keywords internal
 #' @noRd
 .vi_matrix <- function(vi_wider, group_cols) {
-  vi_wider |>
-    dplyr::rowwise() |>
-    dplyr::mutate(
-      .n = sum(!is.na(c_across(all_of(group_cols)))),
-      .mx = max(c_across(all_of(group_cols)), na.rm = TRUE)
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::arrange(dplyr::desc(.data$.n), dplyr::desc(.data$.mx)) |>
-    dplyr::select(-c(".n", ".mx")) |>
+  z <- vi_wider |>
+    dplyr::select("cluster_name", dplyr::all_of(group_cols)) |>
     tibble::column_to_rownames("cluster_name") |>
     as.matrix()
+  z[.heatmap_row_order(z), , drop = FALSE]
 }
 
 
-#' Feature-importance heatmap across species or drugs
+#' Heatmap columns with similar importance patterns next to each other
 #'
-#' Heatmap of top features across bugs (across_bug) or drugs (across_drug),
-#' min-max normalised within each group. Feature labels come from an annotation
-#' join when available, otherwise the raw Variable id. Uses the amRml columns
-#' drug_or_class, feature_subtype (encoding), feature_type (scale), and
-#' strat_label (NA for baseline).
+#' Hierarchical clustering (average linkage) of the columns on their
+#' importance, with a feature missing from a column counted as 0.
+#'
+#' @param z Feature x group importance matrix.
+#' @return Column indices in display order; unchanged for two columns or fewer.
+#' @keywords internal
+#' @noRd
+.heatmap_col_order <- function(z) {
+  if (ncol(z) <= 2) {
+    return(seq_len(ncol(z)))
+  }
+  z[is.na(z)] <- 0
+  stats::hclust(stats::dist(t(z)), method = "average")$order
+}
+
+
+#' The heatmap's grouping column for a view
+#' @param feature_importance_tabset "across_bug" or "across_drug".
+#' @keywords internal
+#' @noRd
+.feature_group_column <- function(feature_importance_tabset) {
+  if (identical(feature_importance_tabset, "across_drug")) "drug_or_class" else "species"
+}
+
+
+#' Top-feature rows of the Features tab's selection
+#'
+#' Baseline models only: no country or year stratification, and not
+#' cross-tested. Rows are enriched with annotations, and labeled by
+#' `cluster_name` (the feature ID when there are no annotations).
 #'
 #' @param data Top-features tibble from loadTopFeat() / topFeatures().
 #' @param bug Species code(s) to include.
 #' @param amr_drug Drug/class identifier(s) to include.
 #' @param model_scale Molecular scale (feature_type) to include.
 #' @param data_type_ Data encoding(s) (feature_subtype) to include.
-#' @param top_n_features Number of features per group, or "all".
-#' @param feature_importance_tabset "across_bug" or "across_drug".
-#' @param annotated_dir Optional directory of annotated parquet files.
-#' @param amrdata_root,results_root Optional roots for the name-map lookup.
-#' @return A plotly heatmap, or NULL when there is nothing to plot.
+#' @param results_root Optional results root for the annotation lookup.
+#' @return The rows, one per model and feature; an empty tibble when none match.
 #' @keywords internal
 #' @noRd
-makeFeatureImportancePlot <- function(
-  data, bug, amr_drug, model_scale, data_type_,
-  top_n_features, feature_importance_tabset,
-  annotated_dir = NULL,
-  amrdata_root = NULL,
-  results_root = NULL
-) {
+.feature_rows <- function(data, bug, amr_drug, model_scale, data_type_,
+                          results_root = NULL) {
   if (is.null(data) || !is.data.frame(data) || !nrow(data)) {
-    return(NULL)
+    return(tibble::tibble())
   }
 
   # Map UI scale label to singular for annotated file matching
@@ -65,11 +76,6 @@ makeFeatureImportancePlot <- function(
     TRUE ~ model_scale
   )
 
-  top_n_features <- ifelse(
-    identical(top_n_features, "all"), "all",
-    as.numeric(top_n_features)
-  )
-
   bug_norm <- normalize_species(bug)
 
   # Filter top features using new amRml column names:
@@ -77,23 +83,21 @@ makeFeatureImportancePlot <- function(
   #   feature_subtype = encoding (binary/counts)
   #   drug_or_class = drug/class abbreviation
   #   strat_label   = NA for baseline (no country/year stratification)
+  #   cross_test    = TRUE for models tested on another drug, left out
   top_features_df <- data |>
     dplyr::mutate(species = normalize_species(.data$species)) |>
     dplyr::filter(.data$species %in% bug_norm) |>
     dplyr::filter(.data$drug_or_class %in% amr_drug) |>
-    dplyr::filter(.data$feature_type %in% c(model_scale, "struct")) |>
+    dplyr::filter(.data$feature_type %in% model_scale) |>
     dplyr::filter(.data$feature_subtype %in% data_type_) |>
     dplyr::filter(is.na(.data$strat_label) | !nzchar(.data$strat_label))
-
-  if (!nrow(top_features_df)) {
-    return(NULL)
+  if ("cross_test" %in% names(top_features_df)) {
+    top_features_df <- dplyr::filter(top_features_df, !.data$cross_test %in% TRUE)
   }
 
-  # group column: across_bug groups by species; across_drug by drug_or_class
-  group_column <- dplyr::case_when(
-    feature_importance_tabset == "across_drug" ~ "drug_or_class",
-    feature_importance_tabset == "across_bug" ~ "species"
-  )
+  if (!nrow(top_features_df)) {
+    return(tibble::tibble())
+  }
 
   # TODO(HMMER PR): restore COG/ARG annotation join once cross-scale features
   # land. Attempt to load annotated files for COG name lookup
@@ -205,28 +209,149 @@ makeFeatureImportancePlot <- function(
   if (!"cluster_name" %in% names(top_features_df)) {
     top_features_df$cluster_name <- top_features_df$Variable
   }
-  top_features_df <- top_features_df |>
-    dplyr::filter(!is.na(.data$cluster_name)) |>
+  dplyr::filter(top_features_df, !is.na(.data$cluster_name))
+}
+
+
+#' The heatmap's table, from .feature_rows()
+#'
+#' @param rows Output of .feature_rows().
+#' @param group_column "species" or "drug_or_class".
+#' @param top_n_features Number of features per group, or "all".
+#' @keywords internal
+#' @noRd
+.feature_table <- function(rows, group_column, top_n_features) {
+  if (!nrow(rows)) {
+    out <- tibble::tibble(
+      group = character(0), cluster_name = character(0), Importance = numeric(0)
+    )
+    return(dplyr::rename(out, !!group_column := "group"))
+  }
+  top_features_df <- rows |>
     dplyr::group_by(!!rlang::sym(group_column), .data$cluster_name) |>
     dplyr::summarize(Importance = max(.data$Importance, na.rm = TRUE), .groups = "drop")
 
-  # Min-max normalise within each group
+  # Relative to each group's most important feature (that one is 1). Dividing,
+  # rather than stretching to 0-1, keeps the least important feature shown
+  # above 0: it is still a top feature.
   top_features_df <- top_features_df |>
     dplyr::group_by(!!rlang::sym(group_column)) |>
-    dplyr::mutate(
-      Importance = (.data$Importance - min(.data$Importance, na.rm = TRUE)) /
-        (max(.data$Importance, na.rm = TRUE) - min(.data$Importance, na.rm = TRUE))
-    ) |>
+    dplyr::mutate(Importance = {
+      top <- max(.data$Importance, na.rm = TRUE)
+      if (top > 0) .data$Importance / top else rep(1, dplyr::n())
+    }) |>
     dplyr::ungroup()
 
   # Slice top N features per group
   if (!identical(top_n_features, "all")) {
     top_features_df <- top_features_df |>
       dplyr::group_by(!!rlang::sym(group_column)) |>
-      dplyr::slice_max(order_by = .data$Importance, n = top_n_features) |>
+      dplyr::slice_max(order_by = .data$Importance, n = as.numeric(top_n_features)) |>
       dplyr::ungroup()
   }
+  top_features_df
+}
 
+
+#' Top features the Features tab's heatmap draws
+#'
+#' Each feature's highest importance in each group (species for "across_bug",
+#' drug or class for "across_drug"), relative to the group's most important
+#' feature, then the `top_n_features` of each group.
+#'
+#' @inheritParams .feature_rows
+#' @param top_n_features Number of features per group, or "all".
+#' @param feature_importance_tabset "across_bug" or "across_drug".
+#' @return A tibble with the group column (`species` or `drug_or_class`),
+#'   `cluster_name` and `Importance`; empty when nothing matches.
+#' @keywords internal
+#' @noRd
+featureImportanceTable <- function(data, bug, amr_drug, model_scale, data_type_,
+                                   top_n_features, feature_importance_tabset,
+                                   results_root = NULL) {
+  .feature_table(
+    .feature_rows(data, bug, amr_drug, model_scale, data_type_, results_root),
+    .feature_group_column(feature_importance_tabset),
+    top_n_features
+  )
+}
+
+
+#' Model rows behind the Features tab's heatmap, for the table under it
+#'
+#' The rows of each feature the heatmap shows, one per model, so the table
+#' follows every control the heatmap does. Columns that only identify the run
+#' or are the same on every row after the filter are left out (`task_id`,
+#' `shuffled`, `strat_label`, `strat_value`, `strat_value_test`, `cross_test`,
+#' `species_label`, `metadata_path`), drugs and classes are named in full, as
+#' "gentamicin (GEN)", and `Sign` becomes `direction` ("Resistant" or
+#' "Susceptible").
+#'
+#' @inheritParams featureImportanceTable
+#' @param names Name lookups from amrNames().
+#' @return A tibble, empty when nothing matches.
+#' @keywords internal
+#' @noRd
+featureImportanceRows <- function(data, bug, amr_drug, model_scale, data_type_,
+                                  top_n_features, feature_importance_tabset,
+                                  results_root = NULL, names = amrNames(data)) {
+  rows <- .feature_rows(data, bug, amr_drug, model_scale, data_type_, results_root)
+  if (!nrow(rows)) {
+    return(rows)
+  }
+  group_column <- .feature_group_column(feature_importance_tabset)
+  shown <- .feature_table(rows, group_column, top_n_features)
+  rows <- dplyr::semi_join(rows, shown, by = c(group_column, "cluster_name"))
+  # cluster_name only adds anything when annotations named the features.
+  if (identical(rows$cluster_name, rows$Variable)) {
+    rows$cluster_name <- NULL
+  }
+  rows$drug_or_class <- .amr_label(rows$drug_or_class, names$drug)
+  # A direction instead of amRml's Sign, as on the Holdouts tab: "NEG" points
+  # to Resistant and "POS" to Susceptible.
+  if ("Sign" %in% names(rows)) {
+    rows$direction <- dplyr::case_when(
+      rows$Sign == "NEG" ~ "Resistant",
+      rows$Sign == "POS" ~ "Susceptible"
+    )
+    rows$Sign <- NULL
+  }
+  rows |>
+    dplyr::select(-dplyr::any_of(c(
+      "task_id", "shuffled", "strat_label", "strat_value", "strat_value_test",
+      "cross_test", "species_label", "metadata_path"
+    )))
+}
+
+
+#' Feature-importance heatmap across species or drugs
+#'
+#' Draws featureImportanceTable(): top features across bugs (across_bug) or
+#' drugs (across_drug), relative to each group's most important feature.
+#' Feature labels come from an annotation join when available, otherwise the
+#' raw Variable id. Features in the most groups come first, then those with
+#' the higher mean importance, and every row is labeled. Across drugs, drugs
+#' with similar importance patterns sit together (hierarchical clustering).
+#'
+#' @inheritParams featureImportanceTable
+#' @param annotated_dir,amrdata_root Currently unused; kept for call-site
+#'   consistency.
+#' @param names Name lookups from amrNames(), for drug and class names.
+#' @return A plotly heatmap, or NULL when there is nothing to plot.
+#' @keywords internal
+#' @noRd
+makeFeatureImportancePlot <- function(
+  data, bug, amr_drug, model_scale, data_type_,
+  top_n_features, feature_importance_tabset,
+  annotated_dir = NULL,
+  amrdata_root = NULL,
+  results_root = NULL,
+  names = amrNames(data)
+) {
+  top_features_df <- featureImportanceTable(
+    data, bug, amr_drug, model_scale, data_type_,
+    top_n_features, feature_importance_tabset, results_root
+  )
   if (!nrow(top_features_df)) {
     return(NULL)
   }
@@ -245,9 +370,12 @@ makeFeatureImportancePlot <- function(
 
     vi_mat <- .vi_matrix(vi_wider, group_cols)
 
+    # ESKAPE species first, then the rest alphabetically. Every selected
+    # species stays.
     eskape_order <- c("Efa", "Sau", "Kpn", "Aba", "Pae", "Esp")
-    col_ord <- intersect(eskape_order, colnames(vi_mat))
-    if (length(col_ord)) vi_mat <- vi_mat[, col_ord, drop = FALSE]
+    eskape <- intersect(eskape_order, colnames(vi_mat))
+    col_ord <- c(eskape, sort(setdiff(colnames(vi_mat), eskape)))
+    vi_mat <- vi_mat[, col_ord, drop = FALSE]
   }
 
   if (feature_importance_tabset == "across_drug") {
@@ -272,28 +400,41 @@ makeFeatureImportancePlot <- function(
     }
 
     vi_mat <- .vi_matrix(vi_wider, group_cols)
+    # Drugs with similar importance patterns side by side.
+    vi_mat <- vi_mat[, .heatmap_col_order(vi_mat), drop = FALSE]
   }
 
   if (!exists("vi_mat") || !length(vi_mat)) {
     return(NULL)
   }
 
+  # Drugs and classes named in full, as "gentamicin (GEN)"; species as codes.
+  x <- colnames(vi_mat)
+  if (identical(feature_importance_tabset, "across_drug")) {
+    x <- .amr_label(x, names$drug)
+  }
+
   plotly::plot_ly(
-    x = colnames(vi_mat),
+    x = x,
     y = rownames(vi_mat),
     z = vi_mat,
     type = "heatmap",
+    # Fixed 0-1 color range, so color shows importance relative to the top
+    # feature rather than stretching the lowest one shown to the palest color.
     colorscale = list(c(0, "#c8e8e8"), c(1, "#4e9a9a")),
-    colorbar = list(title = "Importance"),
+    zmin = 0, zmax = 1,
+    colorbar = list(title = "Importance\n(relative to\ntop feature)"),
     hovertemplate = paste0(
       "<b>Feature:</b> %{y}<br>",
       "<b>Group:</b> %{x}<br>",
-      "<b>Importance:</b> %{z:.3f}<extra></extra>"
-    )
+      "<b>Importance:</b> %{z:.2f} of the top feature<extra></extra>"
+    ),
+    # Tall enough to label every row; the box around it scrolls.
+    height = .heatmap_height(nrow(vi_mat), min = 600)
   ) |>
     plotly::layout(
-      xaxis = list(title = "", tickangle = -45, side = "top"),
-      yaxis = list(title = "", autorange = "reversed"),
+      xaxis = .heatmap_xaxis(),
+      yaxis = .heatmap_yaxis(),
       margin = list(l = 200, b = 20, t = 80)
     )
 }
@@ -463,13 +604,16 @@ makeFeatureImportTable <- function(feature_import_table) {
     # "COG", "COG_name","COG_description", 
     # "ARG_name", "ARG_description",
     "Gene", "Annotation", "accession",
-    "feature_type", "feature_subtype", "Importance"
+    "feature_type", "feature_subtype", "Importance", "direction"
   )
   existing <- intersect(cols_priority, names(feature_import_table))
 
+  # Scientific notation for fractional numbers only; whole numbers such as
+  # seeds stay as they are.
+  fractional <- function(x) is.numeric(x) && any(x != round(x), na.rm = TRUE)
   feature_import_table <- feature_import_table |>
     dplyr::mutate(
-      dplyr::across(where(is.numeric), ~ formatC(.x, format = "e", digits = 3))
+      dplyr::across(where(fractional), ~ formatC(.x, format = "e", digits = 3))
     ) |>
     # dplyr::mutate(dplyr::across(
     #   dplyr::any_of("ARG_name"),
