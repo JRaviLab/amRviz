@@ -73,3 +73,18 @@ test_that("launchAMRDashboard returns a shiny.appobj", {
   app <- launchAMRDashboard()
   expect_s3_class(app, "shiny.appobj")
 })
+
+test_that("the dashboard UI has no duplicate element IDs", {
+  # Shiny binds only one input per ID, so a copy of a control silently breaks.
+  ui <- shiny::tagList(
+    metadataUI("metadata"), modelPerfUI("model_perf"),
+    featureImportanceUI("features"), crossModelComparisonUI("holdouts"),
+    networkUI("network"), resultsSourceUI("source")
+  )
+  html <- htmltools::renderTags(ui)$html
+  ids <- regmatches(html, gregexpr('\\bid="[^"]+"', html))[[1]]
+  # Only the tabs' own IDs; spinners and tab panels get generated ones.
+  ids <- grep('^id="(metadata|model_perf|features|holdouts|network|source)-', ids, value = TRUE)
+  expect_gt(length(ids), 0)
+  expect_identical(unique(ids[duplicated(ids)]), character(0))
+})

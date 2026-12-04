@@ -953,12 +953,17 @@ metadataBySource <- function(meta, top_n = 10) {
 }
 
 
+# Label for a Sankey host or isolation source with no value recorded.
+.SANKEY_MISSING <- "not recorded"
+
 #' Nodes and links for the resistance-flow Sankey
 #'
 #' Flows from phenotype to drug class, drug, country, host and isolation
 #' source, for the chosen drug classes (or the top `max_classes` by records).
-#' Records missing any tier are left out. Isolation sources beyond the 8 most
-#' recorded are grouped as "other".
+#' A missing host or isolation source is shown as "not recorded"; records
+#' missing a phenotype, drug, drug class or valid country are left out.
+#' Isolation sources beyond the 8 most recorded are grouped as "other".
+#' Link widths count genome-drug records, not genomes.
 #'
 #' @param meta Metadata tibble (one row per genome-drug record).
 #' @param drug_classes Drug classes to keep (NULL = top `max_classes`).
@@ -985,13 +990,18 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
       drug_class = .data$drug_class,
       drug = .data$genome_drug.antibiotic,
       country = .data$genome.isolation_country,
-      host = .clean_category(.data$genome.host_common_name),
-      source = .clean_category(.data$genome.isolation_source)
+      # Many genomes have no host or isolation source; dropping them would
+      # drop whole countries (e.g. every Australian S. sonnei genome).
+      host = dplyr::coalesce(
+        .clean_category(.data$genome.host_common_name), .SANKEY_MISSING
+      ),
+      source = dplyr::coalesce(
+        .clean_category(.data$genome.isolation_source), .SANKEY_MISSING
+      )
     ) |>
     dplyr::filter(
       .data$phenotype %in% c("Resistant", "Susceptible"),
-      !is.na(.data$drug_class), !is.na(.data$drug),
-      !is.na(.data$host), !is.na(.data$source)
+      !is.na(.data$drug_class), !is.na(.data$drug)
     )
   if (!nrow(df)) {
     return(NULL)
