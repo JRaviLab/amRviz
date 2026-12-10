@@ -377,6 +377,24 @@ test_that("dyad limits rank unique dyads separately for each drug", {
   }
 })
 
+test_that("the best dyad can be supported by a feature below the feature-view limit", {
+  resc <- load_rescoring_features()
+  resc$dyads$dyad_median_rank_score[2] <- 1
+  build <- function(top_n) networkTables(
+    NULL, "Hin", top_n = top_n, rescoring = resc, thresholds = rescoringAll(),
+    view = "dyad", top_dyads = 1, show_features = TRUE
+  )
+  graph <- build(1)
+  expect_equal(graph, build(10))
+  winner <- graph$links$to[graph$links$from == "drug:AMP"]
+  expect_match(winner, "peg.9", fixed = TRUE)
+  expect_equal(graph$links$to[graph$links$from == winner], "genes:g2")
+
+  features <- networkTables(NULL, "Hin", top_n = 1, rescoring = resc,
+                            thresholds = rescoringAll(), view = "feature")
+  expect_false("genes:g2" %in% features$nodes$id)
+})
+
 test_that("the Network tab explains an empty rescored feature selection", {
   resc <- load_rescoring_features()
   core <- list(available_species = function() "Hin",
@@ -385,14 +403,14 @@ test_that("the Network tab explains an empty rescored feature selection", {
     session$setInputs(network_bug_id = "Hin", network_top_n = 2,
       network_rescored = "yes", network_view = "features",
       network_feature_types = "DefenseCas", network_resc_delta = 0,
-      network_resc_quantile = 0, network_resc_dyad = 0)
+      network_resc_quantile = 0)
     expect_error(output$drug_feature_network, "No features match the selected types and filters.", fixed = TRUE)
     session$setInputs(network_view = "dyads", network_resc_delta = 1.2)
     expect_error(output$drug_feature_network, "No dyads match the current filters.", fixed = TRUE)
   })
 })
 
-test_that("the Network dyad slider maps the visible score range to a real cutoff", {
+test_that("the Network limits dyads by rank per drug and retains their hover scores", {
   resc <- load_rescoring_features()
   core <- list(available_species = function() "Hin",
     topFeatures = function() tibble::tibble(), rescoring = function() resc)
@@ -400,30 +418,26 @@ test_that("the Network dyad slider maps the visible score range to a real cutoff
     session$setInputs(network_bug_id = "Hin", network_top_n = 10,
       network_top_dyads = 10, network_rescored = "yes", network_view = "dyads",
       network_feature_types = c("args", "domains", "genes"),
-      network_resc_delta = 0, network_resc_quantile = 0, network_resc_dyad = 0)
+      network_resc_delta = 0, network_resc_quantile = 0)
     count <- function() sum(jsonlite::fromJSON(output$drug_feature_network)$x$nodes$group == "dyad")
-    expect_equal(dyad_range(), c(0.8, 0.99))
-    expect_equal(dyad_cutoff(), 0.8)
     expect_equal(count(), 3)
-    session$setInputs(network_resc_dyad = 0.7)
-    expect_equal(dyad_cutoff(), 0.933)
-    expect_match(output$network_dyad_cutoff, "93.300%", fixed = TRUE)
+    expect_true(dyad_view())
+    before <- jsonlite::fromJSON(output$drug_feature_network)$x
+    session$setInputs(network_top_n = 1)
+    expect_equal(jsonlite::fromJSON(output$drug_feature_network)$x, before)
+    session$setInputs(network_top_dyads = 1)
     expect_equal(count(), 2)
-    session$setInputs(network_resc_dyad = 1)
-    expect_equal(dyad_cutoff(), 0.99)
-    expect_equal(count(), 1)
-    # The available range includes the per-drug limit, not hidden dyads.
-    session$setInputs(network_resc_dyad = 0, network_top_dyads = 1)
-    expect_equal(dyad_range(), c(0.95, 0.99))
-    expect_equal(dyad_cutoff(), 0.95)
+    session$setInputs(network_view = "features")
+    expect_false(dyad_view())
+    before <- jsonlite::fromJSON(output$drug_feature_network)$x
+    session$setInputs(network_top_dyads = 5)
+    expect_equal(jsonlite::fromJSON(output$drug_feature_network)$x, before)
   })
-  resc$dyads$dyad_median_rank_score <- 0.95
-  shiny::testServer(networkServer, args = list(core = core), {
-    session$setInputs(network_bug_id = "Hin", network_top_n = 10,
-      network_rescored = "yes", network_view = "dyads", network_resc_dyad = 1)
-    expect_equal(dyad_range(), c(0.95, 0.95))
-    expect_equal(dyad_cutoff(), 0.95)
-  })
+  graph <- networkTables(NULL, "Hin", top_n = 10, rescoring = resc,
+                         view = "dyad", thresholds = rescoringAll(), top_dyads = 1)
+  expect_equal(attr(graph, "dyad_rank_range"), c(0.95, 0.99))
+  dyad_info <- graph$nodes$info[graph$nodes$group == "dyad"]
+  expect_true(all(grepl("rank score", dyad_info, fixed = TRUE)))
 })
 
 test_that("editing the dyad limit preserves the last valid graph", {
@@ -434,20 +448,17 @@ test_that("editing the dyad limit preserves the last valid graph", {
     session$setInputs(network_bug_id = "Hin", network_top_n = 10,
       network_top_dyads = 1, network_rescored = "yes", network_view = "dyads",
       network_feature_types = c("args", "domains", "genes"),
-      network_resc_delta = 0, network_resc_quantile = 0, network_resc_dyad = 0)
+      network_resc_delta = 0, network_resc_quantile = 0)
     count <- function() sum(jsonlite::fromJSON(output$drug_feature_network)$x$nodes$group == "dyad")
     expect_equal(count(), 2)
-    cutoff <- output$network_dyad_cutoff
     for (invalid in list(NA_real_, NULL, numeric(), 0, -1, 1.5, Inf)) {
       session$setInputs(network_top_dyads = invalid)
       expect_equal(top_dyads(), 1)
       expect_equal(count(), 2)
-      expect_equal(output$network_dyad_cutoff, cutoff)
     }
     session$setInputs(network_top_dyads = 2)
     expect_equal(top_dyads(), 2)
     expect_equal(count(), 3)
-    expect_equal(dyad_range(), c(0.8, 0.99))
     session$setInputs(network_top_dyads = NA_real_, network_reset = 1)
     expect_equal(top_dyads(), 10)
   })
@@ -497,7 +508,7 @@ test_that("the Network tab draws rescored features only when asked and available
     expect_false(use_rescoring())
     session$setInputs(
       network_rescored = "yes", network_resc_delta = 0,
-      network_resc_quantile = 0, network_resc_both = FALSE, network_resc_dyad = 0
+      network_resc_quantile = 0, network_resc_both = FALSE
     )
     expect_true(use_rescoring())
     expect_true(nzchar(output$drug_feature_network))
@@ -513,18 +524,24 @@ test_that("the Network tab draws rescored features only when asked and available
 test_that("networkUI has the rescoring radio and its threshold sliders", {
   html <- as.character(networkUI("network"))
   expect_match(html, "network-network_rescored", fixed = TRUE)
-  # Grouped by model performance, features and dyads; performance sliders grey
-  # and dyad sliders green.
+  expect_match(html, "network-workspace network-controls-left", fixed = TRUE)
+  for (label in c("Enable", "Disable", "Feature rank cutoff", "Importance to cover")) {
+    expect_match(html, label, fixed = TRUE)
+  }
+  expect_lt(regexpr("network-network_top_dyads", html)[[1]],
+            regexpr("network-network_resc_delta", html)[[1]])
+  # Grouped by model performance, features and dyads.
   expect_match(html, "network-sliders-grey", fixed = TRUE)
-  expect_match(html, "network-sliders-green", fixed = TRUE)
   expect_match(html, "Model performance", fixed = TRUE)
-  expect_match(html, .NETWORK_DYAD_COLOR, fixed = TRUE)
-  # One slider per category and the subtype check; the rest keep everything.
-  expect_equal(lengths(regmatches(html, gregexpr("js-range-slider", html))), 3 + 1)
-  for (id in c("delta", "quantile", "both", "dyad")) {
+  # Seed coverage is discrete and Top dyads per drug is a number input.
+  expect_equal(lengths(regmatches(html, gregexpr("js-range-slider", html))), 4)
+  for (id in c("delta", "quantile", "both")) {
     expect_match(html, paste0("network-network_resc_", id), fixed = TRUE)
   }
-  for (gone in c("network_resc_mcc", "network_resc_core", "network_resc_cumulative")) {
+  for (id in c("crap_seed_coverage", "crap_cumulative", "dyad_members", "dyad_features", "top_dyads")) {
+    expect_match(html, paste0("network-network_", id), fixed = TRUE)
+  }
+  for (gone in c("network_resc_mcc", "network_resc_core", "network_resc_cumulative", "network_resc_dyad")) {
     expect_no_match(html, gone, fixed = TRUE)
   }
 })

@@ -1,0 +1,208 @@
+# Load evidence for a single run.
+.load_crap_evidence <- function(run_dirs) {
+  if (length(run_dirs) != 1L) return(NULL)
+  run <- run_dirs[[1L]]
+  manifest <- .amrml_manifest(run)
+  rescoring <- manifest$artifacts$feature_rescoring
+  consolidated <- isTRUE(rescoring$live$schema_version == 1L)
+  if (consolidated) {
+    dir <- .amrml_rescoring_dir(run)
+    models_path <- file.path(dir, .RESCORING_MODELS)
+    profile_path <- file.path(dir, "parameters.json")
+    if (is.na(dir)) return(NULL)
+  } else {
+    root <- file.path(run, "results", "crap-live")
+    marker <- file.path(root, "current.json")
+    if (!file.exists(marker)) return(NULL)
+    current <- jsonlite::read_json(marker)
+    if (!isTRUE(current$schema == 1L) || length(current$directory) != 1L ||
+        !grepl("^evidence-[[:alnum:]]+$", current$directory)) return(NULL)
+    dir <- file.path(root, current$directory)
+    models_path <- file.path(dir, "models.parquet")
+    profile_path <- file.path(dir, "profile.json")
+  }
+
+  links_path <- file.path(dir, "feature-dyad.parquet")
+  seeds_path <- file.path(dir, "feature-seeds.parquet")
+  sources <- c(seeds_path, models_path, profile_path)
+  if (!all(file.exists(c(sources, links_path)))) return(NULL)
+  checksums <- unname(suppressWarnings(tools::md5sum(sources)))
+  profile <- jsonlite::read_json(profile_path)
+  if (consolidated) {
+    columns <- c("species", "drug_label", "drug_or_class", "feature_type",
+                 "feature_subtype", "seed", "nonshuffled_MCC", "MCC_diff")
+    models <- arrow::read_parquet(models_path, col_select = c(columns, "is_qualified"))
+    models <- models[models$is_qualified %in% TRUE, columns]
+    profile <- profile$parameters
+  } else {
+    models <- arrow::read_parquet(models_path)
+  }
+  if (is.null(profile)) return(NULL)
+  record <- .amrml_run_record(run)
+  summary_path <- file.path(dir, "feature-summary.parquet")
+  summary <- if (file.exists(summary_path)) arrow::read_parquet(summary_path)
+  seeds <- arrow::read_parquet(seeds_path)
+  if (!is.null(summary)) summary$species <- rep(record$species, nrow(summary))
+  models$species <- rep(record$species, nrow(models))
+  seeds$species <- rep(record$species, nrow(seeds))
+  list(summary = summary, links = arrow::read_parquet(links_path), models = models,
+       profile = profile, metadata_path = record$metadata_path, seeds = seeds,
+       cache_checksums = checksums)
+}
+
+.crap_coverage_options <- function(evidence) {
+  totals <- sort(unique(evidence$seeds$n_fitted_seeds))
+  fractions <- dplyr::bind_rows(lapply(totals, function(total) {
+    data.frame(value = paste(seq_len(total), total, sep = "/"), fraction = seq_len(total) / total)
+  }))
+  fractions <- dplyr::arrange(dplyr::distinct(fractions, fraction, .keep_all = TRUE), fraction)
+  # Keep the saved profile's exact equality rule as its own choice when its
+  # threshold is below full coverage. Other choices are always lower bounds.
+  saved <- evidence$profile$seed_ratio_threshold
+  labels <- paste0(fractions$value, " seeds")
+  if (isTRUE(saved == 1)) {
+    labels[fractions$fraction == 1] <- paste0(labels[fractions$fraction == 1], " (saved)")
+    default <- fractions$value[fractions$fraction == 1]
+  } else {
+    label <- if (is.null(saved)) "Saved profile (any coverage)" else
+      paste0("Saved profile (exactly ", format(100 * saved, digits = 3), "%)")
+    labels <- c(label, labels)
+    default <- "saved"
+  }
+  values <- if (identical(default, "saved")) c("saved", fractions$value) else fractions$value
+  list(choices = stats::setNames(values, labels), default = default,
+       fractions = stats::setNames(fractions$fraction, fractions$value))
+}
+
+.crap_seed_state <- function(evidence, bug, delta_mcc) {
+  models <- rescoredModels(evidence$models, bug,
+    list(mcc = evidence$profile$MCC_threshold, delta_mcc = delta_mcc))
+  if (!is.null(evidence$summary) && delta_mcc == 0 && isTRUE(evidence$profile$filter_model) &&
+      isTRUE(evidence$profile$compare_to_shuffled)) {
+    return(list(models = models, summary = evidence$summary))
+  }
+
+  key <- .crap_cache_key(evidence, bug, delta_mcc)
+  cache <- if (!is.null(key)) tryCatch(
+    suppressWarnings(BiocFileCache::BiocFileCache(ask = FALSE)),
+    error = function(e) NULL
+  )
+  if (!is.null(cache)) {
+    summary <- tryCatch({
+      paths <- .crap_cache_paths(cache, key)
+      paths <- paths[file.exists(paths)]
+      if (length(paths)) arrow::read_parquet(paths[[1L]])
+    }, error = function(e) NULL)
+    if (!is.null(summary)) return(list(models = models, summary = summary))
+  }
+  summary <- .crap_compute_summary(evidence$seeds, models)
+  if (!is.null(cache)) .crap_write_cache(cache, key, summary)
+  list(models = models, summary = summary)
+}
+
+.crap_cache_key <- function(evidence, bug, delta_mcc) {
+  # Cache the initial Network view and the zero-MCC summary.
+  if (!delta_mcc %in% c(0, .NETWORK_CRAP_DEFAULTS$delta_mcc) ||
+      !nrow(evidence$seeds)) return(NULL)
+  species <- evidence$seeds$species[[1L]]
+  if (!isTRUE(normalize_species(species) == normalize_species(bug)) ||
+      !isTRUE(grepl("^[A-Za-z0-9_-]+$", species))) return(NULL)
+  checksums <- evidence$cache_checksums
+  if (!length(checksums) || anyNA(checksums)) return(NULL)
+  # Bump the version when summary calculation changes.
+  paste(c("amRviz_crap_v1", species, delta_mcc, checksums), collapse = "-")
+}
+
+.crap_cache_paths <- function(cache, key) {
+  hits <- BiocFileCache::bfcquery(cache, key, field = "rname", exact = TRUE)
+  if (nrow(hits)) BiocFileCache::bfcpath(cache, hits$rid) else character()
+}
+
+.crap_write_cache <- function(cache, key, summary) {
+  tryCatch({
+    paths <- .crap_cache_paths(cache, key)
+    path <- if (length(paths)) paths[[1L]] else
+      BiocFileCache::bfcnew(cache, key, ext = ".parquet")[[1L]]
+    temporary <- tempfile(".crap-", tmpdir = dirname(path))
+    on.exit(unlink(temporary), add = TRUE)
+    arrow::write_parquet(summary, temporary, compression = "zstd")
+    invisible(suppressWarnings(file.rename(temporary, path)))
+  }, error = function(e) invisible(FALSE))
+}
+
+.crap_compute_summary <- function(seeds, models) {
+  # Keep the original fitted-seed denominator after applying the MCC filter.
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  on.exit(DBI::dbDisconnect(con))
+  duckdb::duckdb_register(con, "scored", seeds)
+  duckdb::duckdb_register(con, "passing", models)
+  summary <- DBI::dbGetQuery(con, "
+    SELECT species, drug_label, drug_or_class, feature_type, feature_subtype,
+           variable, feature,
+           count(*)::DOUBLE / max(n_fitted_seeds) AS seed_ratio,
+           median(rank_score) AS median_rank_score,
+           stddev_samp(rank_score) AS rank_score_sd,
+           stddev_samp(rank_score) / nullif(avg(rank_score), 0) AS rank_score_cv,
+           median(contribution) AS median_contribution,
+           median(cum_contrib) AS median_cum_contrib,
+           median(cum_contrib - contribution) AS median_prior_cum_contrib,
+           bool_and(in_core) AS in_core,
+           count(DISTINCT sign) + max(CASE WHEN sign IS NULL THEN 1 ELSE 0 END) = 1 AS sign_consistent,
+           CASE WHEN sign_consistent THEN min(sign) ELSE 'MIXED' END AS sign
+    FROM scored
+    SEMI JOIN passing USING (species, drug_label, drug_or_class, feature_type, feature_subtype, seed)
+    GROUP BY ALL
+    ORDER BY species, drug_label, drug_or_class, feature_type, feature_subtype, variable
+  ")
+  tibble::as_tibble(summary)
+}
+
+.crap_network_scores <- function(evidence, bug, cutoff, delta_mcc, both_subtypes,
+                                 min_seed_coverage = NULL, cumulative = NULL,
+                                 seed_state = .crap_seed_state(evidence, bug, delta_mcc)) {
+  keys <- c("species", "drug_label", "drug_or_class")
+  representation <- c(keys, "feature_type", "feature_subtype")
+  profile <- evidence$profile
+  cumulative <- cumulative %||% profile$cumulative_contribution_threshold
+  models <- seed_state$models
+  features <- seed_state$summary |>
+    dplyr::semi_join(models, by = representation) |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(keys))) |>
+    dplyr::mutate(cutoff = stats::quantile(.data$median_rank_score, cutoff, na.rm = TRUE)) |>
+    dplyr::ungroup() |>
+    dplyr::filter(
+      if (!is.null(min_seed_coverage)) .data$seed_ratio >= min_seed_coverage else
+        if (!is.null(profile$seed_ratio_threshold)) .data$seed_ratio == profile$seed_ratio_threshold else TRUE,
+      # A one-seed feature has no sample CV. Explicit partial coverage
+      # allows it without treating its variation as zero.
+      .data$seed_ratio == 1 | .data$rank_score_cv <= profile$cv_threshold |
+        (!is.null(min_seed_coverage) & is.na(.data$rank_score_sd)),
+      .data$in_core, .data$sign_consistent,
+      .data$median_prior_cum_contrib < cumulative,
+      .data$median_rank_score >= .data$cutoff,
+      !profile$compare_median_to_sd_rank_score | .data$median_rank_score > .data$rank_score_sd
+    )
+  if (isTRUE(both_subtypes) || isTRUE(profile$found_in_both_subtypes)) {
+    features <- features |>
+      dplyr::group_by(dplyr::across(dplyr::all_of(c(keys, "feature_type", "variable")))) |>
+      dplyr::filter(all(c("binary", "counts") %in% .data$feature_subtype)) |>
+      dplyr::ungroup()
+  }
+
+  # Recompute the same scores as amRml's discovery from links to the new
+  # feature set. Display limits are handled later by networkTablesRescored().
+  dyads <- features |>
+    dplyr::inner_join(evidence$links, by = "feature", relationship = "many-to-many") |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(c(keys, "dyad")))) |>
+    dplyr::summarise(
+      frequency = dplyr::n(),
+      variables_csv = paste(sort(unique(.data$feature)), collapse = ","),
+      dyad_median_rank_score = stats::median(.data$median_rank_score),
+      dyad_median_contribution = stats::median(.data$median_contribution),
+      .groups = "drop"
+    )
+  features$feature_type <- unname(.RESCORING_TYPES[features$feature_type])
+  features$metadata_path <- rep(evidence$metadata_path, nrow(features))
+  models$feature_type <- unname(.RESCORING_TYPES[models$feature_type])
+  list(features = features, dyads = dyads, models = models)
+}

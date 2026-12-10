@@ -28,10 +28,10 @@ networkUI <- function(id) {
       shiny::radioButtons(
         ns("network_control_layout"), help("Controls", "Place controls above the network or in a left sidebar."),
         choices = c("Top" = "top", "Left" = "left"),
-        selected = "top", inline = TRUE
+        selected = "left", inline = TRUE
       ),
       shiny::div(
-        id = ns("network_workspace"), class = "network-workspace",
+        id = ns("network_workspace"), class = "network-workspace network-controls-left",
         shiny::div(class = "network-controls",
       shiny::fluidRow(
         class = "network-primary-controls",
@@ -50,13 +50,16 @@ networkUI <- function(id) {
         shiny::column(
           width = 3,
           style = "padding: 10px;",
-          shiny::sliderInput(
-            inputId = ns("network_top_n"),
-            label = shiny::tags$label(
-              help("Top features per type, per drug", "Keep this many features of each type per drug or drug class."),
-              style = "font-size: 15px;"
-            ),
-            min = 1, max = 30, value = 2
+          shiny::conditionalPanel(
+            condition = "!output.network_dyad_view_active", ns = ns,
+            shiny::sliderInput(
+              inputId = ns("network_top_n"),
+              label = shiny::tags$label(
+                help("Top features per type, per drug", "Keep this many features of each type per drug or drug class in the feature view."),
+                style = "font-size: 15px;"
+              ),
+              min = 1, max = 30, value = 2
+            )
           )
         ),
         shiny::column(
@@ -79,9 +82,9 @@ networkUI <- function(id) {
           shiny::checkboxInput(ns("network_weighted_edges"), help("Weight edges by importance", "Vary edge thickness by feature importance or dyad contribution."), TRUE),
           shiny::tags$details(
             id = ns("network_feature_types_panel"),
-            title = "In dyad view, enable 'Show connected features' to change feature types.",
+            title = "In dyad view, enable 'Show scoring features' to change feature types.",
             class = "network-feature-toggle",
-            shiny::tags$summary(help("Toggle feature types", "Select feature nodes. In dyad view, enable Show connected features first. Choices do not filter the drug\u2013dyad links. Types without model support are grayed out.")),
+            shiny::tags$summary(help("Toggle feature types", "Select feature nodes. In dyad view these choices apply to scoring features. Types without model support are grayed out.")),
             shiny::checkboxGroupInput(
               ns("network_feature_types"), label = NULL,
               choices = c("AMRFinder" = "args", "COGs" = "cogs", "Pfam" = "domains",
@@ -113,10 +116,10 @@ networkUI <- function(id) {
           shiny::radioButtons(
             inputId = ns("network_rescored"),
             label = shiny::tags$label(
-              help("Advanced: Rescored features and dyads", "Use saved scores aggregated across model seeds. Provides additional options for filtering and visualization."),
+              help("CRAP scoring", "Use feature and dyad scores across seeds. With live CRAP evidence, changing a cutoff updates the scores."),
               style = "font-size: 15px;"
             ),
-            choices = c("No" = "no", "Yes" = "yes"),
+            choices = c("Disable" = "no", "Enable" = "yes"),
             selected = "no",
             inline = TRUE
           ),
@@ -131,7 +134,10 @@ networkUI <- function(id) {
             shiny::conditionalPanel(
               condition = "input.network_view == 'dyads'", ns = ns,
               shiny::checkboxInput(
-                ns("network_dyad_features"), help("Show connected features", "Add the selected feature types through their dyads. Hover over a dyad to see its supporting features."), FALSE
+                ns("network_dyad_members"), help("Show dyad members", "Add each visible dyad's recorded gene and protein. Member links show the pair's composition."), FALSE
+              ),
+              shiny::checkboxInput(
+                ns("network_dyad_features"), help("Show scoring features", "Add features that supported the dyad score and pass the graph display limits."), FALSE
               )
             )
           )
@@ -139,9 +145,19 @@ networkUI <- function(id) {
         shiny::conditionalPanel(
           condition = "input.network_rescored == 'yes'",
           ns = ns,
-          # One slider per category. Model performance is grey, features keep
-          # Shiny's blue and dyads are green, the colour of dyad nodes. The
-          # other rescoring thresholds keep everything (see rescoringAll()).
+          shiny::column(
+            width = 3,
+            style = "padding: 10px;",
+            shiny::conditionalPanel(
+              condition = "output.network_dyad_view_active", ns = ns,
+              shiny::tags$h5("Dyads", style = "font-weight: bold;"),
+              shiny::numericInput(
+                ns("network_top_dyads"), help("Top dyads per drug", "Rank all qualifying dyads by score, then contribution, and show up to this many per drug or class."),
+                value = 10, min = 1, step = 1
+              )
+            )
+          ),
+          # Model performance is grey and the feature sliders keep Shiny's blue.
           shiny::column(
             width = 3,
             class = "network-sliders-grey",
@@ -150,10 +166,10 @@ networkUI <- function(id) {
             shiny::sliderInput(
               inputId = ns("network_resc_delta"),
               label = shiny::tags$label(
-                help("MCC above shuffled", "Models must beat their matched shuffled-label scores by at least this MCC. MCC ranges from -1 to +1; 0 is a random classifier."),
+                help("MCC above shuffled", "Keep seed fits whose MCC beats the matched shuffled fit by at least this amount."),
                 style = "font-size: 15px;"
               ),
-              min = 0, max = 1.2, value = rescoringAll()$delta_mcc, step = 0.05
+              min = 0, max = 1.2, value = .NETWORK_CRAP_DEFAULTS$delta_mcc, step = 0.05
             )
           ),
           shiny::column(
@@ -163,38 +179,29 @@ networkUI <- function(id) {
             shiny::sliderInput(
               inputId = ns("network_resc_quantile"),
               label = shiny::tags$label(
-                help("Rank-score", paste("Rank score is a feature's importance rank within a model, from 0 (least) to 1 (most), as the median across seeds.", "e.g., 0.75 keeps the top quarter by rank score.")),
+                help("Feature rank cutoff", "At 75%, keep features at or above the 75th percentile by rank score for their drug or class. Lower the cutoff to include more features."),
                 style = "font-size: 15px;"
               ),
-              min = 0, max = 1, value = rescoringAll()$quantile, step = 0.01
+              min = 0, max = 100, value = .NETWORK_CRAP_DEFAULTS$rank_percentile, step = 1, post = "%"
+            ),
+            shiny::tags$small(shiny::textOutput(ns("network_crap_counts"), inline = TRUE)),
+            shiny::conditionalPanel(
+              condition = "output.network_has_crap", ns = ns,
+              shiny::selectInput(
+                ns("network_crap_seed_coverage"),
+                help("Minimum seed coverage", "Require this fraction of the original fitted seeds. A seed excluded by the MCC filter still counts in the denominator."),
+                choices = character(), selectize = FALSE
+              )
+            ),
+            shiny::sliderInput(
+              ns("network_crap_cumulative"),
+              help("Importance to cover", "Keep enough ranked features to cover this share of model importance, within the saved core cutoff."),
+              min = 0, max = 100, value = .NETWORK_CRAP_DEFAULTS$importance_percent, step = 1, post = "%"
             ),
             shiny::checkboxInput(
               inputId = ns("network_resc_both"),
               label = help("Found in binary and counts", "Keep a feature only if it is ranked in both binary and count models for the same feature type."),
               value = rescoringAll()$both_subtypes
-            )
-          ),
-          shiny::column(
-            width = 3,
-            class = "network-sliders-green",
-            style = "padding: 10px;",
-            shiny::tags$h5(help("Dyads", "Filter rescored protein\u2013gene pairs."), style = "font-weight: bold;"),
-            shiny::sliderInput(
-              inputId = ns("network_resc_dyad"),
-              label = shiny::tags$label(
-                help("Dyad rank score", "The 0 to 1 range of rank scores for dyads available after Top dyads per drug filtering (below). The actual rank cutoff appears underneath this slider. Applies in dyad view or when Show dyads is on."),
-                style = "font-size: 15px;"
-              ),
-              min = 0, max = 1, value = rescoringAll()$dyad_rank_score,
-              step = 0.01
-            ),
-            shiny::tags$small(shiny::textOutput(ns("network_dyad_cutoff"), inline = TRUE)),
-            shiny::conditionalPanel(
-              condition = "input.network_view == 'dyads'", ns = ns,
-              shiny::numericInput(
-                ns("network_top_dyads"), help("Top dyads per drug", "Keep this many dyads per drug or class, ranked by score, then contribution."),
-                value = 10, min = 1, step = 1
-              )
             )
           )
         )
@@ -222,7 +229,7 @@ networkUI <- function(id) {
 }
 
 
-#' CSS that colours the grey and green groups of sliders
+#' CSS that colours the model-performance slider
 #'
 #' Shiny draws sliders with ionRangeSlider; the skin's bar, handle and value
 #' bubbles are recoloured inside each group.
@@ -268,8 +275,7 @@ networkUI <- function(id) {
     ".network-feature-toggle > summary::-webkit-details-marker { display: none; }",
     ".network-feature-toggle > summary::before { content: '\\25B6'; display: inline-block; margin-right: 6px; }",
     ".network-feature-toggle[open] > summary::before { content: '\\25BC'; }",
-    one("network-sliders-grey", "#a8a8a8", "#7a7a7a"),
-    one("network-sliders-green", "#8ccf4a", .NETWORK_DYAD_COLOR)
+    one("network-sliders-grey", "#a8a8a8", "#7a7a7a")
   )
 }
 
