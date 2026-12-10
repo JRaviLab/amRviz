@@ -97,7 +97,10 @@ metadataServer <- function(id, results_root = NULL) {
       if (!nrow(m)) {
         return(NULL)
       }
-      makeMetadataSankey(m, drug_classes = input$metadata_sankey_classes)
+      makeMetadataSankey(m,
+        drug_classes = input$metadata_sankey_classes,
+        top_countries = input$metadata_sankey_countries %||% 8
+      )
     })
 
     output$quick_metadata_stats <- shiny::renderUI({

@@ -87,3 +87,53 @@ test_that("the Sankey keeps records with no host or isolation source", {
   to_source <- flow$links[startsWith(flow$links$to, "source:"), ]
   expect_equal(sum(to_source$records), 3)
 })
+
+test_that("the Sankey shortens long drug and class names, keeping the code", {
+  expect_equal(
+    .sankey_label(c(
+      "ampicillin (AMP)", "trimethoprim-sulfamethoxazole (SXT)",
+      "penicillins-beta_lactamase_inhibitors (PEN-BLI)", "colistin",
+      "trimethoprim_derivatives"
+    )),
+    c(
+      "ampicillin (AMP)", "trimethoprim-su\u2026 (SXT)",
+      "penicillins-bet\u2026 (PEN-BLI)", "colistin", "trimethoprim de\u2026"
+    )
+  )
+  df <- data.frame(
+    genome_drug.resistant_phenotype = "Resistant",
+    genome_drug.antibiotic = "trimethoprim-sulfamethoxazole (SXT)",
+    genome.isolation_country = "France",
+    genome.host_common_name = "Human",
+    genome.isolation_source = "blood",
+    drug_class = "trimethoprim-sulfonamides (TMD-SUL)",
+    stringsAsFactors = FALSE
+  )
+  flow <- metadataSankey(df)
+  labels <- split(flow$nodes$label, flow$nodes$tier)
+  expect_equal(labels$drug, "trimethoprim-su\u2026 (SXT)")
+  expect_equal(labels$drug_class, "trimethoprim-su\u2026 (TMD-SUL)")
+})
+
+test_that("the Sankey groups less common countries by region", {
+  df <- data.frame(
+    genome_drug.resistant_phenotype = "Resistant",
+    genome_drug.antibiotic = "ampicillin",
+    genome.isolation_country = c(rep("Australia", 3), rep("China", 2), "India", "Nepal", "Brazil"),
+    genome.host_common_name = "Human",
+    genome.isolation_source = "blood",
+    drug_class = "PEN",
+    stringsAsFactors = FALSE
+  )
+  flow <- metadataSankey(df, top_countries = 2)
+  countries <- flow$nodes$label[flow$nodes$tier == "country"]
+  expect_setequal(countries, c(
+    "Australia", "China", "Other: Asia", "Other: Americas"
+  ))
+  # Grouping keeps every record.
+  to_country <- flow$links[startsWith(flow$links$to, "country:"), ]
+  expect_equal(sum(to_country$records), 8)
+  # Enough room shows every country by name.
+  all <- metadataSankey(df, top_countries = 30)
+  expect_setequal(all$nodes$label[all$nodes$tier == "country"], unique(df$genome.isolation_country))
+})

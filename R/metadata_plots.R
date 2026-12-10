@@ -313,13 +313,15 @@ makeIsolationSourcesPlot <- function(data) {
 #' @param data Metadata tibble (one row per genome-drug record).
 #' @param drug_classes Drug classes to keep (NULL = top `max_classes` by count).
 #' @param max_classes Number of top drug classes to keep when none are given.
+#' @param top_countries Number of countries shown by name; the rest are
+#'   grouped by continent.
 #' @return A `networkD3` sankeyNetwork widget, or NULL when there is nothing to
 #'   draw.
 #' @keywords internal
 #' @noRd
 makeMetadataSankey <- function(data, drug_classes = NULL,
-                               max_classes = 3) {
-  flow <- metadataSankey(data, drug_classes, max_classes)
+                               max_classes = 3, top_countries = 8) {
+  flow <- metadataSankey(data, drug_classes, max_classes, top_countries)
   if (is.null(flow)) {
     return(NULL)
   }
@@ -956,24 +958,75 @@ metadataBySource <- function(meta, top_n = 10) {
 # Label for a Sankey host or isolation source with no value recorded.
 .SANKEY_MISSING <- "not recorded"
 
+# Longest drug or drug class name shown in full on the Sankey; longer names
+# are cut short so the labels don't overlap.
+.SANKEY_NAME_CHARS <- 16L
+
+#' Short Sankey label for a drug or drug class
+#'
+#' Shortens the name before the abbreviation that `.label_drugs()` adds, so
+#' "trimethoprim-sulfamethoxazole (SXT)" becomes "trimethoprim-... (SXT)".
+#'
+#' @param x Drug or drug class labels, "name (CODE)" or just a name.
+#' @return Labels with the name cut to `.SANKEY_NAME_CHARS` characters plus an
+#'   ellipsis; the abbreviation is kept whole.
+#' @keywords internal
+#' @noRd
+.sankey_label <- function(x) {
+  pattern <- "^(.*\\S) \\(([^()]+)\\)$"
+  has_code <- grepl(pattern, x)
+  name <- ifelse(has_code, sub(pattern, "\\1", x), x)
+  code <- ifelse(has_code, sub(pattern, " (\\2)", x), "")
+  name <- gsub("_", " ", name, fixed = TRUE)
+  long <- nchar(name) > .SANKEY_NAME_CHARS
+  name[long] <- paste0(
+    trimws(substr(name[long], 1, .SANKEY_NAME_CHARS - 1)), "…"
+  )
+  paste0(name, code)
+}
+
+#' Group the less common countries by continent
+#'
+#' @param country Country names.
+#' @param top_n Number of countries, by record count, that keep their own name.
+#' @return `country`, with the rest renamed "Other: <continent>", or
+#'   "Other countries" when the continent is unknown.
+#' @keywords internal
+#' @noRd
+.group_countries <- function(country, top_n) {
+  top <- names(utils::head(sort(table(country), decreasing = TRUE), top_n))
+  rest <- !country %in% top
+  continent <- suppressWarnings(countrycode::countrycode(
+    country[rest], "country.name", "continent"
+  ))
+  country[rest] <- ifelse(
+    is.na(continent), "Other countries", paste0("Other: ", continent)
+  )
+  country
+}
+
 #' Nodes and links for the resistance-flow Sankey
 #'
 #' Flows from phenotype to drug class, drug, country, host and isolation
 #' source, for the chosen drug classes (or the top `max_classes` by records).
 #' A missing host or isolation source is shown as "not recorded"; records
 #' missing a phenotype, drug, drug class or valid country are left out.
-#' Isolation sources beyond the 8 most recorded are grouped as "other".
+#' Countries beyond the `top_countries` most recorded are grouped by
+#' continent, and isolation sources beyond the 8 most recorded as "other".
+#' Long drug and drug class names are shortened, keeping the abbreviation.
 #' Link widths count genome-drug records, not genomes.
 #'
 #' @param meta Metadata tibble (one row per genome-drug record).
 #' @param drug_classes Drug classes to keep (NULL = top `max_classes`).
 #' @param max_classes Number of top drug classes to keep when none are given.
+#' @param top_countries Number of countries shown by name.
 #' @return A list of `nodes` (`id`, unique across tiers, `label` and `tier`)
 #'   and `links` (`from` and `to` node ids, `records`, and the `drug_class`
 #'   that colors them), or NULL when there is nothing to draw.
 #' @keywords internal
 #' @noRd
-metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
+metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3,
+                           top_countries = 8) {
   required <- c(
     "genome_drug.resistant_phenotype", "genome_drug.antibiotic",
     "genome.isolation_country", "genome.host_common_name",
@@ -1018,6 +1071,7 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
   }
   top_sources <- names(utils::head(sort(table(df$source), decreasing = TRUE), 8))
   df$source[!df$source %in% top_sources] <- "other"
+  df$country <- .group_countries(df$country, top_countries)
 
   # A node's id includes its tier, so a value appearing in two tiers (a host
   # and an isolation source both called "human") stays two nodes.
@@ -1036,6 +1090,9 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
     tibble::tibble(label = unique(df[[tier]]), tier = tier)
   })) |>
     dplyr::mutate(id = id(.data$tier, .data$label), .before = 1)
+  # Shorter drug and drug class names, so the labels don't overlap.
+  short <- nodes$tier %in% c("drug", "drug_class")
+  nodes$label[short] <- .sankey_label(nodes$label[short])
 
   list(nodes = nodes, links = links[c("from", "to", "records", "drug_class")])
 }

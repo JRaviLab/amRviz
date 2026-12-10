@@ -148,19 +148,33 @@ metadataUI <- function(id) {
                 "country -> host -> isolation source"
               )
             ),
-            shiny::div(
+            shiny::fluidRow(
               style = "padding: 0 10px;",
-              shiny::selectInput(
-                inputId = ns("metadata_sankey_classes"),
-                label = shiny::tags$label(
-                  "Drug classes (top 3 by default) - the flow colors come from the drug classes",
-                  style = "font-size: 13px;"
-                ),
-                choices = NULL,
-                selected = NULL,
-                multiple = TRUE,
-                selectize = TRUE,
-                width = "100%"
+              shiny::column(
+                width = 8,
+                shiny::selectInput(
+                  inputId = ns("metadata_sankey_classes"),
+                  label = shiny::tags$label(
+                    "Drug classes (top 3 by default) - the flow colors come from the drug classes",
+                    style = "font-size: 13px;"
+                  ),
+                  choices = NULL,
+                  selected = NULL,
+                  multiple = TRUE,
+                  selectize = TRUE,
+                  width = "100%"
+                )
+              ),
+              shiny::column(
+                width = 4,
+                shiny::sliderInput(
+                  inputId = ns("metadata_sankey_countries"),
+                  label = shiny::tags$label(
+                    "Countries shown by name (the rest are grouped by continent)",
+                    style = "font-size: 13px;"
+                  ),
+                  min = 1, max = 30, value = 8, step = 1, width = "100%"
+                )
               )
             ),
             shinycssloaders::withSpinner(
