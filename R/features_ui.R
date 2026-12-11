@@ -152,7 +152,7 @@ featureImportanceUI <- function(id) {
                 # outside the conditional panels (avoids a duplicate input id).
                 shiny::column(
                   width = 6, style = "padding: 0;",
-                  amr_select(ns("bug_search_amr_across_drug"), "Bug", character(0), selected = NULL, multiple = FALSE)
+                  amr_select(ns("bug_search_amr_across_drug"), "Bug", c("Choose a bug" = ""), selected = NULL, multiple = FALSE)
                 ),
                 shiny::conditionalPanel(
                   ns = ns,

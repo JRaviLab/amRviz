@@ -3,32 +3,26 @@
 # After a run finishes, amRml can rescore its features across seeds (models
 # that don't beat shuffled labels are dropped first) and map them onto the
 # ORB's dyads. The run's manifest lists where the tables are, as its
-# `feature_rescoring` artifact. amRviz reads two of them:
+# `feature_rescoring` artifact declares their directory.
 #
-# * `features_all_seeds`: one row per drug or class, feature and encoding that
-#   is in a model's core group, with its seed ratio, median rank score and
-#   share of the model's importance.
-# * `dyads_top`: one row per drug or class and dyad reached by those features,
-#   with the dyad's median rank score and the features that reach it.
-# * `models_qualified`: the model fits those features were scored from, the
-#   ones that passed amRml's performance gate, with their MCC and the MCC of
-#   the shuffled-label fit.
+# v1 stores selected features and model fits in compact tables. Flags retain
+# the subsets formerly exported as separate files: the dashboard uses features
+# present in all seeds and qualified model fits, plus all selected dyads.
 
-# The manifest entry that lists the rescoring tables, and the files read.
 .AMRML_RESCORING <- "feature_rescoring"
-.RESCORING_FEATURES <- "features_all_seeds.parquet"
-.RESCORING_DYADS <- "dyads_top.parquet"
-.RESCORING_MODELS <- "models_qualified.parquet"
+.RESCORING_FEATURES <- "qualified_features.parquet"
+.RESCORING_DYADS <- "qualified_dyads.parquet"
+.RESCORING_MODELS <- "optimal_models.parquet"
 
 # The feature types the rescoring tables use, under the names the tabs use,
 # and the prefixes a dyad's `variables_csv` gives them.
 .RESCORING_TYPES <- c(
   AMRFinder = "args", COG = "cogs", Pfam = "domains",
-  gene = "genes", protein = "proteins", DefenseCas = "DefenseCas"
+  gene = "genes", protein = "proteins", DefenseCas = "DefenseCas", struct = "struct"
 )
 .RESCORING_PREFIXES <- c(
   amr = "args", cog = "cogs", pfam = "domains",
-  gene = "genes", protein = "proteins", defense = "DefenseCas"
+  gene = "genes", protein = "proteins", defense = "DefenseCas", struct = "struct"
 )
 
 
@@ -60,7 +54,7 @@
 #' @return A list of `features`, `dyads` and `models` tibbles, with each row's
 #'   `species` and `metadata_path` from the run's ORB, or NULL when the run has
 #'   no rescoring. Only drugs and drug classes are kept; MDR targets have no
-#'   tab yet. `models` is empty when the run has no `models_qualified` table.
+#'   tab yet. `models` is empty when the run has no `optimal_models` table.
 #' @keywords internal
 #' @noRd
 .load_rescoring_source <- function(run_dir, verbose = TRUE) {
@@ -86,11 +80,14 @@
     }
     rows
   }
+  features <- read(.RESCORING_FEATURES)
+  if (nrow(features)) features <- dplyr::filter(features, .data$is_all_seeds %in% TRUE)
+  models <- read(.RESCORING_MODELS, verbose = FALSE)
+  if (nrow(models)) models <- dplyr::filter(models, .data$is_qualified %in% TRUE)
   list(
-    features = named(read(.RESCORING_FEATURES)),
+    features = named(features),
     dyads = read(.RESCORING_DYADS),
-    # Optional: the thresholds on model performance need it.
-    models = named(read(.RESCORING_MODELS, verbose = FALSE))
+    models = named(models)
   )
 }
 

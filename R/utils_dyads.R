@@ -30,9 +30,19 @@
     return(.dyad_cache[[key]])
   }
   dyads <- .read_parquet_safe(file.path(orb_dir, "dyads.parquet"), verbose = FALSE)
-  if (!all(c("dyad_id", "protein", "gene") %in% names(dyads))) {
+  if (!all(c("protein", "gene") %in% names(dyads))) {
     return(NULL)
   }
+  # v1 identifies cluster pairs as P|G, with "orphan" for a missing side.
+  # Build ID before normalizing fused gene names. Protein IDs contain pipes, so 
+  # never split them to construct a pair
+  if (!"dyad_id" %in% names(dyads)) {
+    dyads$dyad_id <- paste(
+      ifelse(is.na(dyads$protein), "orphan", dyads$protein),
+      ifelse(is.na(dyads$gene), "orphan", dyads$gene), sep = "|"
+    )
+  }
+  dyads$dyad_id <- as.character(dyads$dyad_id)
   if (!"dyad_type" %in% names(dyads)) {
     dyads$dyad_type <- NA_character_
   }
@@ -253,7 +263,7 @@ network_node_info <- function(nodes, orb_dirs, metadata_paths = character(0),
   is_dyad <- nodes$group == "dyad"
   dyads <- dplyr::bind_rows(
     tibble::tibble(
-      dyad_id = integer(), protein = character(), gene = character(),
+      dyad_id = character(), protein = character(), gene = character(),
       dyad_type = character()
     ),
     lapply(orb_dirs, .read_dyads)

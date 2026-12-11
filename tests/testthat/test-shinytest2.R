@@ -39,7 +39,7 @@ skip_if_no_shinytest2 <- function() {
 new_demo_app <- function(name, results_root = NULL) {
   withCallingHandlers(
     shinytest2::AppDriver$new(
-      launchAMRDashboard(results_root = results_root),
+      launchAMRDashboard(results_root = results_root, auto_discover = FALSE),
       name = name,
       seed = 1234,
       timeout = 60 * 1000,
