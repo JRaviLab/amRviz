@@ -4,18 +4,21 @@
   run <- run_dirs[[1L]]
   manifest <- .amrml_manifest(run)
   rescoring <- manifest$artifacts$feature_rescoring
-  consolidated <- isTRUE(rescoring$live$schema_version == 1L)
-  if (consolidated) {
+  bundled <- !is.null(rescoring$live)
+  if (bundled) {
+    if (!identical(rescoring$live$status, "ready") ||
+        !identical(rescoring$live$schema_version, 1L)) return(NULL)
     dir <- .amrml_rescoring_dir(run)
+    if (is.na(dir)) return(NULL)
     models_path <- file.path(dir, .RESCORING_MODELS)
     profile_path <- file.path(dir, "parameters.json")
-    if (is.na(dir)) return(NULL)
   } else {
+    # Local previews predating bundle exports used a generation marker.
     root <- file.path(run, "results", "crap-live")
     marker <- file.path(root, "current.json")
     if (!file.exists(marker)) return(NULL)
-    current <- jsonlite::read_json(marker)
-    if (!isTRUE(current$schema == 1L) || length(current$directory) != 1L ||
+    current <- tryCatch(jsonlite::read_json(marker), error = function(e) NULL)
+    if (!isTRUE(current$schema == 1L) || !rlang::is_string(current$directory) ||
         !grepl("^evidence-[[:alnum:]]+$", current$directory)) return(NULL)
     dir <- file.path(root, current$directory)
     models_path <- file.path(dir, "models.parquet")
@@ -27,25 +30,35 @@
   sources <- c(seeds_path, models_path, profile_path)
   if (!all(file.exists(c(sources, links_path)))) return(NULL)
   checksums <- unname(suppressWarnings(tools::md5sum(sources)))
-  profile <- jsonlite::read_json(profile_path)
-  if (consolidated) {
-    columns <- c("species", "drug_label", "drug_or_class", "feature_type",
-                 "feature_subtype", "seed", "nonshuffled_MCC", "MCC_diff")
-    models <- arrow::read_parquet(models_path, col_select = c(columns, "is_qualified"))
+  profile <- tryCatch(jsonlite::read_json(profile_path), error = function(e) NULL)
+  if (is.null(profile)) return(NULL)
+  columns <- c("species", "drug_label", "drug_or_class", "feature_type",
+               "feature_subtype", "seed", "nonshuffled_MCC", "MCC_diff")
+  models <- .read_parquet_safe(models_path, verbose = FALSE)
+  if (!all(columns %in% names(models))) return(NULL)
+  if (bundled) {
+    if (!"is_qualified" %in% names(models)) return(NULL)
     models <- models[models$is_qualified %in% TRUE, columns]
     profile <- profile$parameters
-  } else {
-    models <- arrow::read_parquet(models_path)
   }
-  if (is.null(profile)) return(NULL)
+  if (!is.list(profile) || !is.numeric(profile$MCC_threshold) ||
+      length(profile$MCC_threshold) != 1L) return(NULL)
   record <- .amrml_run_record(run)
   summary_path <- file.path(dir, "feature-summary.parquet")
-  summary <- if (file.exists(summary_path)) arrow::read_parquet(summary_path)
-  seeds <- arrow::read_parquet(seeds_path)
+  summary <- if (!bundled && file.exists(summary_path)) {
+    rows <- .read_parquet_safe(summary_path, verbose = FALSE)
+    if (nrow(rows)) rows
+  }
+  seeds <- .read_parquet_safe(seeds_path, verbose = FALSE)
+  links <- .read_parquet_safe(links_path, verbose = FALSE)
+  seed_columns <- c(head(columns, -2L), "variable", "feature", "sign", "contribution",
+                    "rank_score", "cum_contrib", "in_core", "n_fitted_seeds")
+  if (!nrow(seeds) || !all(seed_columns %in% names(seeds)) ||
+      !all(c("feature", "dyad") %in% names(links))) return(NULL)
   if (!is.null(summary)) summary$species <- rep(record$species, nrow(summary))
   models$species <- rep(record$species, nrow(models))
   seeds$species <- rep(record$species, nrow(seeds))
-  list(summary = summary, links = arrow::read_parquet(links_path), models = models,
+  list(summary = summary, links = links, models = models,
        profile = profile, metadata_path = record$metadata_path, seeds = seeds,
        cache_checksums = checksums)
 }
@@ -178,7 +191,7 @@
       .data$seed_ratio == 1 | .data$rank_score_cv <= profile$cv_threshold |
         (!is.null(min_seed_coverage) & is.na(.data$rank_score_sd)),
       .data$in_core, .data$sign_consistent,
-      .data$median_prior_cum_contrib < cumulative,
+      cumulative == Inf | .data$median_prior_cum_contrib < cumulative,
       .data$median_rank_score >= .data$cutoff,
       !profile$compare_median_to_sd_rank_score | .data$median_rank_score > .data$rank_score_sd
     )
@@ -201,8 +214,8 @@
       dyad_median_contribution = stats::median(.data$median_contribution),
       .groups = "drop"
     )
-  features$feature_type <- unname(.RESCORING_TYPES[features$feature_type])
+  features$feature_type <- unname(.AMRML_FEATURE_TYPES[features$feature_type])
   features$metadata_path <- rep(evidence$metadata_path, nrow(features))
-  models$feature_type <- unname(.RESCORING_TYPES[models$feature_type])
+  models$feature_type <- unname(.AMRML_FEATURE_TYPES[models$feature_type])
   list(features = features, dyads = dyads, models = models)
 }

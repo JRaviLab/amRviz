@@ -124,15 +124,15 @@
   runs <- unique(unlist(lapply(orbs$orb_dir, .orb_amrml_runs), use.names = FALSE))
   if (!length(runs)) return(character())
   runs <- runs[order(file.info(file.path(runs, "manifest.json"))$mtime, decreasing = TRUE)]
-  labels <- vapply(runs, .amrml_run_label, character(1), USE.NAMES = FALSE)
-  stats::setNames(runs, make.unique(labels, " #"))
+  .amrml_result_choices(runs)
 }
 
 
-#' Manifests in a folder and the two levels below it
+#' Manifests in an ORB or collection of ORBs
 #'
 #' Covers a folder that is an ORB, one that holds ORBs, and amRdata's data
-#' folder (`{data}/{dataset}/orb/`).
+#' folder (`{data}/{dataset}/orb/`), including amRml's sibling
+#' `{data}/{dataset}/orb-exports/{run}/` bundles.
 #'
 #' @param root Folder to search.
 #' @return A character vector of manifest paths.
@@ -143,10 +143,14 @@
     return(character(0))
   }
   level1 <- list.dirs(root, full.names = TRUE, recursive = FALSE)
-  level2 <- unlist(lapply(level1, list.dirs,
+  level2 <- as.character(unlist(lapply(level1, list.dirs,
+    full.names = TRUE, recursive = FALSE
+  )))
+  export_roots <- level2[endsWith(basename(level2), "-exports")]
+  exports <- unlist(lapply(export_roots, list.dirs,
     full.names = TRUE, recursive = FALSE
   ))
-  unlist(lapply(c(root, level1, level2), list.files,
+  unlist(lapply(c(root, level1, level2, exports), list.files,
     pattern = .MANIFEST_PATTERN, full.names = TRUE
   ))
 }

@@ -1,3 +1,39 @@
+test_that("the live CRAP reader handles an amRml bundle and an unavailable profile", {
+  orb <- dirname(make_orb(withr::local_tempdir()))
+  run <- make_amrml_run(file.path(orb, "amRml", "exported"), list(
+    artifacts = list(feature_rescoring = list(
+      status = "ready", directory = "results/rescoring",
+      live = list(status = "ready", schema_version = 1L)
+    ))
+  ))
+  dir <- file.path(run, "results", "rescoring")
+  dir.create(dir)
+  keys <- tibble::tibble(
+    species = "Hin", drug_label = "drug", drug_or_class = "AMP",
+    feature_type = "DefenseCas", feature_subtype = "binary", seed = 1L
+  )
+  arrow::write_parquet(dplyr::mutate(keys,
+    variable = "f", feature = "defense:f", sign = "POS", contribution = 1,
+    rank_score = 1, cum_contrib = 1, in_core = TRUE, n_fitted_seeds = 1L
+  ), file.path(dir, "feature-seeds.parquet"))
+  arrow::write_parquet(tibble::tibble(feature = "defense:f", dyad = "protein|f"),
+                       file.path(dir, "feature-dyad.parquet"))
+  arrow::write_parquet(dplyr::mutate(keys,
+    nonshuffled_MCC = 0.3, MCC_diff = 0, is_qualified = FALSE
+  ), file.path(dir, "optimal_models.parquet"))
+  for (name in c("qualified_features.parquet", "qualified_dyads.parquet")) {
+    arrow::write_parquet(keys[0, ], file.path(dir, name))
+  }
+  profile <- file.path(dir, "parameters.json")
+  jsonlite::write_json(list(parameters = list(MCC_threshold = 0.5)), profile, auto_unbox = TRUE)
+
+  evidence <- .load_crap_evidence(run)
+  expect_identical(evidence$seeds$feature_type, "DefenseCas")
+  expect_equal(nrow(.crap_seed_state(evidence, "Hin", 0.1)$summary), 0L)
+  writeLines("{", profile)
+  expect_null(.load_crap_evidence(run))
+})
+
 test_that("CRAP reaggregates passing seed rows and preserves the fitted denominator", {
   seeds <- tibble::tibble(
     species = "Sso", drug_label = "drug", drug_or_class = "AMP",
@@ -32,6 +68,12 @@ test_that("CRAP reaggregates passing seed rows and preserves the fitted denomina
   expect_equal(nrow(full$dyads), 0)
   expect_equal(partial$dyads$dyad_median_rank_score, 0.9)
   expect_equal(partial$dyads$dyad_median_contribution, 0.5)
+  at_cutoff <- function(cumulative) {
+    .crap_network_scores(evidence, "Sso", 0.95, 0.4, FALSE,
+      min_seed_coverage = 2/3, cumulative = cumulative, seed_state = state)
+  }
+  expect_equal(nrow(at_cutoff(0)$features), 0L)
+  expect_identical(at_cutoff(Inf), partial)
 
   core <- list(
     available_species = function() "Sso",
@@ -40,9 +82,16 @@ test_that("CRAP reaggregates passing seed rows and preserves the fitted denomina
     crap_evidence = function() evidence
   )
   shiny::testServer(networkServer, args = list(core = core), {
-    session$setInputs(network_bug_id = "Sso", network_rescored = "yes")
+    session$setInputs(network_bug_id = "Sso", network_rescored = "yes",
+      network_view = "dyads", network_feature_types = "genes", network_resc_delta = 0.4,
+      network_crap_seed_coverage = "2/3")
     expect_true(use_live_crap())
     expect_identical(available_feature_types(), "genes")
+    expect_equal(output$network_dyad_link_count, "Showing 1 of 1 eligible drug-to-dyad links")
+    session$setInputs(network_crap_cumulative = 0)
+    expect_equal(output$network_dyad_link_count, "Showing 0 of 0 eligible drug-to-dyad links")
+    session$setInputs(network_view = "features", network_crap_cumulative_enabled = FALSE)
+    expect_equal(output$network_feature_link_count, "Showing 1 of 1 eligible drug-to-feature links")
   })
 
   previous_cache <- BiocFileCache::getBFCOption("CACHE")

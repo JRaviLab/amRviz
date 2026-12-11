@@ -27,6 +27,77 @@ test_that("a run's model details come from its tasks and matrices", {
   expect_equal(cross$feature_subtype, "counts")
 })
 
+test_that("native model results and top features keep the Defense/Cas scale", {
+  mp <- make_orb(withr::local_tempdir())
+  run <- make_amrml_run(file.path(dirname(mp), "amRml", "run"))
+  path <- file.path(run, "metadata", "matrices.parquet")
+  matrices <- arrow::read_parquet(path)
+  matrices$feature_type[matrices$matrix_id == "m1"] <- "DefenseCas"
+  arrow::write_parquet(matrices, path)
+
+  perf <- .load_amrml_perf(run, verbose = FALSE)
+  top <- .load_amrml_top(run, verbose = FALSE)
+  expect_identical(unique(perf$feature_type[perf$task_id == "t1"]), "DefenseCas")
+  expect_identical(unique(top$feature_type[top$task_id == "t1"]), "DefenseCas")
+})
+
+test_that("runs resolve the recorded source manifest before a newer ORB manifest", {
+  mp <- make_orb(withr::local_tempdir(), metadata_file = "original.parquet")
+  old <- jsonlite::read_json(mp)
+  old$artifacts$amRml_input$producer_run_id <- "original"
+  jsonlite::write_json(old, mp, auto_unbox = TRUE)
+  newer <- old
+  newer$artifacts$amRml_input$producer_run_id <- "newer"
+  newer$artifacts$amRml_input$metadata_parquet <- "newer.parquet"
+  folder <- dirname(mp)
+  file.copy(file.path(folder, "original.parquet"), file.path(folder, "newer.parquet"))
+  jsonlite::write_json(newer, file.path(folder, "manifest_newer.json"), auto_unbox = TRUE)
+  run <- make_amrml_run(file.path(folder, "amRml", "exported"), list(
+    artifacts = list(amRviz_input = list(source_orb_manifest = paste0("../../", basename(mp)))),
+    dataset = list(input_orb = list(producer_run_id = "original"))
+  ))
+
+  expect_identical(basename(.amrml_run_record(run)$metadata_path), "original.parquet")
+  expect_identical(unique(.load_amrml_top(run, verbose = FALSE)$source_orb_id), "original")
+  unlink(mp)
+  expect_true(is.na(.amrml_run_record(run)$metadata_path))
+})
+
+test_that("a migrated export is discoverable from the amRdata data folder", {
+  root <- withr::local_tempdir()
+  mp <- make_orb(root, folder = "example")
+  bundle <- file.path(root, "example", "orb-exports", "exported")
+  dir.create(dirname(bundle))
+  expect_true(file.rename(dirname(mp), bundle))
+  run <- make_amrml_run(file.path(bundle, "amRml", "run"))
+
+  expect_identical(normalizePath(unname(listResultSources(root))), normalizePath(run))
+})
+
+test_that("a source run and its live export appear as one choice", {
+  root <- withr::local_tempdir()
+  source <- make_orb(root, folder = "example")
+  sibling <- make_orb(root, folder = "example/orb-exports")
+  bundle <- file.path(dirname(dirname(sibling)), "exported")
+  expect_true(file.rename(dirname(sibling), bundle))
+  identity <- list(manifest_id = "shared-run")
+  native <- make_amrml_run(file.path(dirname(source), "amRml", "native"), identity)
+  exported <- make_amrml_run(file.path(bundle, "amRml", "exported"), c(identity, list(
+    artifacts = list(feature_rescoring = list(
+      status = "ready", directory = "results/rescoring",
+      live = list(status = "ready", schema_version = 1L)
+    ))
+  )))
+  folder <- file.path(exported, "results", "rescoring")
+  dir.create(folder)
+  file.create(file.path(folder, c("feature-seeds.parquet", "feature-dyad.parquet",
+                                  "parameters.json", "optimal_models.parquet")))
+
+  expect_identical(normalizePath(unname(.amrml_result_choices(c(native, exported)))),
+                   normalizePath(exported))
+  expect_identical(normalizePath(unname(listResultSources(root))), normalizePath(exported))
+})
+
 test_that("the loaders leave out models fitted on shuffled labels", {
   root <- withr::local_tempdir()
   mp <- make_orb(root)

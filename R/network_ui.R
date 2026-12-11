@@ -9,11 +9,25 @@ networkUI <- function(id) {
       shiny::tags$span(class = "network-help", tabindex = "0", role = "img", `aria-label` = text,
         "?", shiny::tags$span(class = "network-help-text", role = "tooltip", text)))
   }
+  slider <- function(id, label, text, ...) {
+    toggle <- shiny::checkboxInput(ns(paste0(id, "_enabled")), label = NULL, value = TRUE)
+    toggle <- htmltools::tagQuery(toggle)$find("input")$
+      addAttrs(role = "switch", `aria-label` = paste("Enable", label))$allTags()
+    range <- shiny::sliderInput(ns(id), help(label, text), ...)
+    heading <- htmltools::tagQuery(range)$find(".control-label")
+    range <- heading$replaceWith(shiny::div(
+      class = "network-slider-heading",
+      shiny::div(class = "network-slider-toggle", toggle),
+      heading$selectedTags()
+    ))$allTags()
+    shiny::div(class = "network-slider", range)
+  }
   shiny::tabPanel(
     title = "Network",
     icon = shiny::icon("circle-nodes"),
     shiny::fluidPage(
       shiny::tags$style(shiny::HTML(.network_slider_css())),
+      shiny::tags$script(shiny::HTML(.NETWORK_SLIDER_JS)),
       shiny::h3("Drug-Feature Network",
         style = paste0(
           "font-weight: bold; margin-top: 15px; margin-bottom: 15px;"
@@ -59,7 +73,9 @@ networkUI <- function(id) {
                 style = "font-size: 15px;"
               ),
               min = 1, max = 30, value = 2
-            )
+            ),
+            shiny::tags$small(role = "status",
+              shiny::textOutput(ns("network_feature_link_count"), inline = TRUE))
           )
         ),
         shiny::column(
@@ -154,7 +170,9 @@ networkUI <- function(id) {
               shiny::numericInput(
                 ns("network_top_dyads"), help("Top dyads per drug", "Rank all qualifying dyads by score, then contribution, and show up to this many per drug or class."),
                 value = 10, min = 1, step = 1
-              )
+              ),
+              shiny::tags$small(role = "status",
+                shiny::textOutput(ns("network_dyad_link_count"), inline = TRUE))
             )
           ),
           # Model performance is grey and the feature sliders keep Shiny's blue.
@@ -163,12 +181,9 @@ networkUI <- function(id) {
             class = "network-sliders-grey",
             style = "padding: 10px;",
             shiny::tags$h5(help("Model performance", "Keep features from models that exceed this performance filter."), style = "font-weight: bold;"),
-            shiny::sliderInput(
-              inputId = ns("network_resc_delta"),
-              label = shiny::tags$label(
-                help("MCC above shuffled", "Keep seed fits whose MCC beats the matched shuffled fit by at least this amount."),
-                style = "font-size: 15px;"
-              ),
+            slider(
+              "network_resc_delta", "MCC above shuffled",
+              "Keep seed fits whose MCC exceeds the matched shuffled fit by at least this amount.",
               min = 0, max = 1.2, value = .NETWORK_CRAP_DEFAULTS$delta_mcc, step = 0.05
             )
           ),
@@ -176,12 +191,9 @@ networkUI <- function(id) {
             width = 3,
             style = "padding: 10px;",
             shiny::tags$h5(help("Features", "Filter features by their rank scores across models and seeds."), style = "font-weight: bold;"),
-            shiny::sliderInput(
-              inputId = ns("network_resc_quantile"),
-              label = shiny::tags$label(
-                help("Feature rank cutoff", "At 75%, keep features at or above the 75th percentile by rank score for their drug or class. Lower the cutoff to include more features."),
-                style = "font-size: 15px;"
-              ),
+            slider(
+              "network_resc_quantile", "Feature rank cutoff",
+              "At 75%, keep features at or above the 75th percentile by rank score for their drug or class.",
               min = 0, max = 100, value = .NETWORK_CRAP_DEFAULTS$rank_percentile, step = 1, post = "%"
             ),
             shiny::tags$small(shiny::textOutput(ns("network_crap_counts"), inline = TRUE)),
@@ -193,9 +205,9 @@ networkUI <- function(id) {
                 choices = character(), selectize = FALSE
               )
             ),
-            shiny::sliderInput(
-              ns("network_crap_cumulative"),
-              help("Importance to cover", "Keep enough ranked features to cover this share of model importance, within the saved core cutoff."),
+            slider(
+              "network_crap_cumulative", "Cumulative contribution cutoff",
+              "Keep features up to this share of model importance, including the one that crosses it. At 0%, no features qualify. Switch off to skip this cutoff.",
               min = 0, max = 100, value = .NETWORK_CRAP_DEFAULTS$importance_percent, step = 1, post = "%"
             ),
             shiny::checkboxInput(
@@ -259,6 +271,20 @@ networkUI <- function(id) {
     ".network-feature-toggle .checkbox { margin: 4px 0; }",
     ".network-primary-controls .shiny-input-container { margin-bottom: 0; }",
     ".network-primary-controls .shiny-input-container > .checkbox { margin: 0; }",
+    ".network-slider-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }",
+    ".network-slider-heading .control-label { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }",
+    ".network-slider-toggle { flex: 0 0 auto; line-height: 0; }",
+    ".network-slider-toggle .shiny-input-container { width: auto !important; max-width: none; margin: 0; }",
+    ".network-slider-toggle .form-group, .network-slider-toggle .checkbox, .network-slider-toggle .form-check { margin: 0; padding: 0; min-height: 0; }",
+    ".network-slider-toggle .checkbox label, .network-slider-toggle .form-check label { display: block; margin: 0; padding: 0; min-height: 0; }",
+    ".network-slider-toggle label > span:empty { display: none; }",
+    ".network-slider-toggle input[type=checkbox] { appearance: none; -webkit-appearance: none; position: relative; float: none; display: block; margin: 0 !important; width: 32px; height: 18px; background: #707982; border: 1px solid transparent; border-radius: 12px; cursor: pointer; }",
+    ".network-slider-toggle input:checked { background: #23669a; }",
+    ".network-slider-toggle input::before { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: white; }",
+    ".network-slider-toggle input:checked::before { left: 16px; }",
+    ".network-slider-toggle input:focus-visible { outline: 2px solid #23669a; outline-offset: 2px; }",
+    ".network-slider-toggle input:disabled { opacity: .5; cursor: not-allowed; }",
+    ".network-slider:has(.network-slider-toggle input:not(:checked)) .irs { opacity: .6; }",
     ".network-graph { min-width: 0; }",
     ".network-reset { position: absolute; top: 12px; right: 16px; z-index: 5; border: 1px solid #ddd; border-radius: 3px; background: #fffd; color: #777; opacity: .65; padding: 4px 7px; font-size: 12px; }",
     ".network-reset:hover, .network-reset:focus { opacity: 1; }",
@@ -278,6 +304,27 @@ networkUI <- function(id) {
     one("network-sliders-grey", "#a8a8a8", "#7a7a7a")
   )
 }
+
+# Listen for user gestures, so server updates and resets never activate a switch.
+.NETWORK_SLIDER_JS <- "
+(function() {
+  function enable(event) {
+    if (event.type === 'pointerdown' && event.button !== 0) return;
+    if (event.type === 'keydown' &&
+        !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
+    var range = event.target.closest('.irs');
+    var control = range && range.closest('.network-slider');
+    if (!control) return;
+    var slider = control.querySelector('.js-range-slider');
+    var toggle = control.querySelector('.network-slider-toggle input');
+    if (slider.disabled || toggle.disabled || toggle.checked) return;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  document.addEventListener('pointerdown', enable, true);
+  document.addEventListener('keydown', enable, true);
+})();
+"
 
 # Gently follow the canvas proportions in the desktop sidebar view. Reuse the
 # widget's simulation, and disconnect its old observer on filter redraws.

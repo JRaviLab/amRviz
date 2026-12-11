@@ -37,6 +37,7 @@
 #' @param top_data Top-features tibble from loadTopFeat().
 #' @param bug Species code.
 #' @param top_n Number of top features per feature type, per drug or drug class.
+#'   Use NULL to show all qualifying features.
 #'   For rescored results this limits the feature view only.
 #' @param include_dyads Add dyad nodes when TRUE and the ORB has dyads.
 #' @param view Draw drug-to-feature or direct drug-to-dyad associations.
@@ -95,10 +96,13 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
       sign = .data$Sign[which.max(.data$Importance)],
       importance = max(.data$Importance, na.rm = TRUE),
       .groups = "drop"
-    ) |>
-    dplyr::group_by(.data$drug_label, .data$drug_or_class, .data$feature_type) |>
-    dplyr::slice_max(order_by = .data$importance, n = top_n, with_ties = FALSE) |>
-    dplyr::ungroup()
+    )
+  eligible_links <- nrow(top)
+  if (!is.null(top_n)) {
+    top <- top |>
+      dplyr::slice_max(order_by = .data$importance, n = top_n, with_ties = FALSE,
+                       by = c("drug_label", "drug_or_class", "feature_type"))
+  }
   if (!nrow(top)) {
     return(NULL)
   }
@@ -136,6 +140,8 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
   if (view == "dyad") {
     net <- .network_dyad_view(net, top, dyad_hits, show_features, feature_types = feature_types)
     if (show_members) net <- .network_add_dyad_members(net, orb_dirs)
+  } else {
+    attr(net, "eligible_links") <- eligible_links
   }
   net
 }
@@ -217,6 +223,7 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
 #' @param rescoring A list of `features` and `dyads` from loadRescoring().
 #' @param bug Species code.
 #' @param top_n Number of top features per feature type, per drug or drug class.
+#'   Use NULL to show all qualifying features.
 #' @param include_dyads Add dyad nodes when TRUE.
 #' @param thresholds A list as from rescoringDefaults().
 #' @param view Network view: features or direct drug-to-dyad associations.
@@ -255,6 +262,11 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
   features$Variable <- .network_feature_name(features$feature_type, features$Variable)
   top <- dplyr::mutate(features, importance = pmax(.data$contribution * 10, 0.25))
   if (view == "feature") {
+    eligible_links <- nrow(dplyr::distinct(
+      top, .data$drug_label, .data$drug_or_class, .data$feature_type, .data$Variable
+    ))
+  }
+  if (view == "feature" && !is.null(top_n)) {
     top <- top |>
       dplyr::group_by(.data$drug_label, .data$drug_or_class, .data$feature_type) |>
       dplyr::slice_max(
@@ -271,6 +283,23 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
   dyad_hits <- NULL
   if (include_dyads || view == "dyad") {
     reached <- rescoredDyads(rescoring$dyads, top, thresholds)
+    if (nrow(reached)) {
+      # A fused gene is "a...b" in the rescoring and "a~~~b" in the ORB.
+      orb <- dplyr::bind_rows(lapply(orb_dirs, .read_dyads))
+      known <- if (nrow(orb)) {
+        stats::setNames(orb$dyad_id, paste(orb$protein, orb$gene, sep = "|"))
+      } else {
+        integer(0)
+      }
+      name <- gsub("...", "~~~", reached$dyad, fixed = TRUE)
+      id <- unname(known[name])
+      reached$dyad_key <- ifelse(is.na(id), name, as.character(id))
+      if (view == "dyad") {
+        eligible_links <- nrow(dplyr::distinct(
+          reached, .data$drug_label, .data$drug_or_class, .data$dyad_key
+        ))
+      }
+    }
     if (view == "dyad" && !is.null(top_dyads) && nrow(reached)) {
       # Rank unique dyads, then retain every contributing feature for each
       selected <- reached |>
@@ -285,21 +314,11 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
                                  by = c("drug_label", "drug_or_class", "dyad"))
     }
     if (nrow(reached)) {
-      # Name a dyad by its ID in the ORB where it is there, else as rescored.
-      orb <- dplyr::bind_rows(lapply(orb_dirs, .read_dyads))
-      known <- if (nrow(orb)) {
-        stats::setNames(orb$dyad_id, paste(orb$protein, orb$gene, sep = "|"))
-      } else {
-        integer(0)
-      }
-      # A fused gene is "a...b" in the rescoring and "a~~~b" in the ORB.
-      name <- gsub("...", "~~~", reached$dyad, fixed = TRUE)
-      id <- unname(known[name])
       dyad_hits <- tibble::tibble(
         drug_label = reached$drug_label, drug_or_class = reached$drug_or_class,
         feature_type = reached$feature_type, Variable = reached$Variable,
-        dyad_key = ifelse(is.na(id), name, as.character(id)),
-        dyad_label = paste("Dyad", ifelse(is.na(id), name, id))
+        dyad_key = reached$dyad_key,
+        dyad_label = paste("Dyad", reached$dyad_key)
       )
       scores$dyads <- dplyr::distinct(tibble::tibble(
         drug_label = reached$drug_label, drug_or_class = reached$drug_or_class,
@@ -326,6 +345,7 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
   if (!is.null(net) && !is.null(scores$dyads) && nrow(scores$dyads)) {
     attr(net, "dyad_rank_range") <- range(scores$dyads$rank_score, finite = TRUE)
   }
+  if (!is.null(net)) attr(net, "eligible_links") <- eligible_links
   net
 }
 
@@ -516,7 +536,7 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
     js_array(group_domain[present_groups]), js_array(group_range[present_groups])
   )
 
-  .styleNetwork(info = nodes$info, edge_legend = edge_legend, networkD3::forceNetwork(
+  widget <- .styleNetwork(info = nodes$info, edge_legend = edge_legend, networkD3::forceNetwork(
     Links = edges,
     Nodes = nodes,
     Source = "source",
@@ -539,6 +559,13 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
     charge = -80,
     legend = TRUE
   ))
+  shown <- net$links |>
+    dplyr::filter(.data$from %in% net$nodes$id[net$nodes$group == "drug"]) |>
+    dplyr::distinct(.data$from, .data$to)
+  attr(widget, "link_counts") <- c(
+    shown = nrow(shown), eligible = attr(net, "eligible_links") %||% nrow(shown)
+  )
+  widget
 }
 
 

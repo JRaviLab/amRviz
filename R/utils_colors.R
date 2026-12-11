@@ -3,13 +3,6 @@
 # Unified palette for molecular feature scales (gene, protein, domain, struct,
 # ARG, COG, defense/Cas).
 # Keyed to match the values in the `feature_type` column.
-# SCALE_COLORS <- c(
-#   domains  = "#66a61e",
-#   genes    = "#e6ab80",
-#   proteins = "#87ceeb",
-#   struct   = "#a52a2a"
-# )
-
 SCALE_COLORS <- c(
   "args" = "#E69F00", # orange
   "cogs" = "#56B4E9", # skyblue

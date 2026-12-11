@@ -70,7 +70,7 @@ networkServer <- function(id, core, results_root = NULL) {
     available_feature_types <- shiny::reactive({
       rescored <- use_rescoring()
       if (use_live_crap()) {
-        return(unique(unname(.RESCORING_TYPES[crap_evidence()$seeds$feature_type])))
+        return(unique(unname(.AMRML_FEATURE_TYPES[crap_evidence()$seeds$feature_type])))
       }
       rows <- if (rescored) core$rescoring()$features else core$topFeatures()
       if (is.null(rows) || !nrow(rows)) return(character())
@@ -93,6 +93,9 @@ networkServer <- function(id, core, results_root = NULL) {
     shiny::observeEvent(input$network_reset, {
       top_dyads(10)
       shiny::updateSliderInput(session, "network_top_n", value = 2)
+      for (id in c("network_resc_delta", "network_resc_quantile", "network_crap_cumulative")) {
+        shiny::updateCheckboxInput(session, paste0(id, "_enabled"), value = TRUE)
+      }
       shiny::updateNumericInput(session, "network_top_dyads", value = 10)
       shiny::updateCheckboxGroupInput(session, "network_feature_types", selected = names(SCALE_COLORS))
       shiny::updateCheckboxInput(session, "network_include_dyads", value = FALSE)
@@ -104,9 +107,18 @@ networkServer <- function(id, core, results_root = NULL) {
       reset_crap_filters(crap_evidence()$profile)
     })
 
-    minimum_delta <- shiny::reactive(input$network_resc_delta %||% .NETWORK_CRAP_DEFAULTS$delta_mcc)
+    slider_value <- function(id, initial, off) {
+      if (identical(input[[paste0(id, "_enabled")]], FALSE)) return(off)
+      input[[id]] %||% initial
+    }
+    minimum_delta <- shiny::reactive(
+      slider_value("network_resc_delta", .NETWORK_CRAP_DEFAULTS$delta_mcc, -Inf)
+    )
     rank_cutoff <- shiny::reactive(
-      (input$network_resc_quantile %||% .NETWORK_CRAP_DEFAULTS$rank_percentile) / 100
+      slider_value("network_resc_quantile", .NETWORK_CRAP_DEFAULTS$rank_percentile, 0) / 100
+    )
+    contribution_cutoff <- shiny::reactive(
+      slider_value("network_crap_cumulative", .NETWORK_CRAP_DEFAULTS$importance_percent, Inf) / 100
     )
     live_seed_state <- shiny::reactive({
       if (!use_live_crap()) return(NULL)
@@ -120,20 +132,17 @@ networkServer <- function(id, core, results_root = NULL) {
       .crap_network_scores(evidence, input$network_bug_id,
         rank_cutoff(), minimum_delta(), isTRUE(input$network_resc_both),
         min_seed_coverage = if (length(coverage) && coverage %in% names(fractions)) fractions[[coverage]],
-        cumulative = (input$network_crap_cumulative %||% .NETWORK_CRAP_DEFAULTS$importance_percent) / 100,
+        cumulative = contribution_cutoff(),
         seed_state = live_seed_state())
     })
     network_scores <- shiny::reactive({
       if (use_live_crap()) live_scores() else core$rescoring()
     })
     network_thresholds <- shiny::reactive(utils::modifyList(rescoringAll(), list(
-      mcc = if (use_live_crap() && dyad_view()) crap_evidence()$profile$MCC_threshold else rescoringAll()$mcc,
-      delta_mcc = minimum_delta(),
+      mcc = if (use_live_crap()) crap_evidence()$profile$MCC_threshold else rescoringAll()$mcc,
+      delta_mcc = if (use_live_crap()) -Inf else minimum_delta(),
       quantile = if (use_live_crap()) 0 else rank_cutoff(),
-      cumulative = if (use_live_crap()) {
-        if (dyad_view()) Inf else rescoringAll()$cumulative
-      } else
-        (input$network_crap_cumulative %||% .NETWORK_CRAP_DEFAULTS$importance_percent) / 100,
+      cumulative = if (use_live_crap()) Inf else contribution_cutoff(),
       both_subtypes = !use_live_crap() && isTRUE(input$network_resc_both)
     )))
 
@@ -161,7 +170,8 @@ networkServer <- function(id, core, results_root = NULL) {
         jsonlite::toJSON(as.character(available_feature_types()), auto_unbox = FALSE),
         jsonlite::toJSON(features_visible, auto_unbox = TRUE)))
       shinyjs::toggleClass("network_feature_types_panel", "text-muted", condition = !features_visible)
-      for (id in c("network_view", "network_resc_quantile", "network_resc_both")) {
+      for (id in c("network_view", "network_resc_quantile", "network_resc_quantile_enabled",
+                   "network_crap_cumulative", "network_crap_cumulative_enabled", "network_resc_both")) {
         shinyjs::toggleState(id, condition = rescored)
       }
       shinyjs::toggleState("network_dyad_features", condition = dyad_view())
@@ -173,6 +183,7 @@ networkServer <- function(id, core, results_root = NULL) {
       has_models <- rescored && any(normalize_species(models[["species"]]) %in%
                                      normalize_species(input$network_bug_id))
       shinyjs::toggleState("network_resc_delta", condition = has_models)
+      shinyjs::toggleState("network_resc_delta_enabled", condition = has_models)
     })
 
     output$network_rescoring_note <- shiny::renderUI({
@@ -187,26 +198,22 @@ networkServer <- function(id, core, results_root = NULL) {
     output$network_crap_counts <- shiny::renderText({
       if (!use_live_crap()) return(NULL)
       scores <- live_scores()
-      sprintf("%s qualifying feature rows · %s scored dyads before graph limits · %s seed fits passed",
-        format(nrow(scores$features), big.mark = ","), format(nrow(scores$dyads), big.mark = ","),
+      sprintf("%s qualifying feature rows · %s seed fits passed",
+        format(nrow(scores$features), big.mark = ","),
         format(nrow(scores$models), big.mark = ","))
     })
     shiny::outputOptions(output, "network_crap_counts", suspendWhenHidden = FALSE)
 
-    output$drug_feature_network <- networkD3::renderForceNetwork({
+    network_widget <- shiny::reactive({
       shiny::req(input$network_bug_id)
       show_dyads <- dyad_view()
-      top_features <- if (!show_dyads) {
-        shiny::validate(shiny::need(length(input$network_feature_types) > 0,
-                                   "Please select at least one feature type."))
-        shiny::req(input$network_top_n)
-      }
-      net <- if (use_rescoring()) {
-        shiny::req(input$network_resc_delta, input$network_resc_quantile)
+      top_n <- input$network_top_n %||% 2L
+      if (!show_dyads && !length(input$network_feature_types)) return(NULL)
+      if (use_rescoring()) {
         makeDrugFeatureNetwork(
           NULL,
           input$network_bug_id,
-          top_n = top_features,
+          top_n = top_n,
           include_dyads = isTRUE(input$network_include_dyads),
           rescoring = network_scores(),
           view = if (show_dyads) "dyad" else "feature",
@@ -221,12 +228,35 @@ networkServer <- function(id, core, results_root = NULL) {
         makeDrugFeatureNetwork(
           core$topFeatures(),
           input$network_bug_id,
-          top_n = top_features,
+          top_n = top_n,
           include_dyads = isTRUE(input$network_include_dyads),
           feature_types = input$network_feature_types %||% character(),
           weighted_edges = isTRUE(input$network_weighted_edges)
         )
       }
+    })
+
+    link_count_text <- function() {
+      counts <- attr(network_widget(), "link_counts") %||% c(shown = 0L, eligible = 0L)
+      label <- if (dyad_view()) "drug-to-dyad" else "drug-to-feature"
+      sprintf("Showing %s of %s eligible %s links",
+        format(counts[["shown"]], big.mark = ","),
+        format(counts[["eligible"]], big.mark = ","), label)
+    }
+    output$network_feature_link_count <- shiny::renderText({
+      if (!dyad_view()) link_count_text()
+    })
+    output$network_dyad_link_count <- shiny::renderText({
+      if (dyad_view()) link_count_text()
+    })
+
+    output$drug_feature_network <- networkD3::renderForceNetwork({
+      shiny::req(input$network_bug_id)
+      if (!dyad_view()) {
+        shiny::validate(shiny::need(length(input$network_feature_types) > 0,
+                                   "Please select at least one feature type."))
+      }
+      net <- network_widget()
       shiny::validate(shiny::need(!is.null(net), if (dyad_view()) {
         "No dyads match the current filters."
       } else {
@@ -235,7 +265,7 @@ networkServer <- function(id, core, results_root = NULL) {
       htmlwidgets::onRender(net, .NETWORK_LAYOUT_JS, data = list(
         reset = input$network_reset %||% 0,
         ready = identical(input$network_rescored, "no") &&
-          isTRUE(input$network_top_n == 2) &&
+          isTRUE((input$network_top_n %||% 2L) == 2L) &&
           setequal(input$network_feature_types, names(SCALE_COLORS)) &&
           !isTRUE(input$network_include_dyads) && isTRUE(input$network_weighted_edges)
       ))

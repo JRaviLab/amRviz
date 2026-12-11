@@ -172,16 +172,47 @@ amRviz reads an **amRdata** ORB and the **amRml** runs saved inside it:
                 ├── performance.parquet
                 └── importance.parquet
 
--   Nothing is read from file or folder names. The **species** and the
-    **metadata file** come from the ORB manifest; each model’s type,
-    drug or drug class, feature type, encoding, labels and seed come
-    from the run’s tasks and matrices tables, found through its
-    `manifest.json`.
--   Runs are read only from inside an ORB, at `{orb}/amRml/{run}/`. Pass
-    `results_root` an ORB or a folder of ORBs (such as the amRdata data
-    folder) to `launchAMRDashboard()` to load your own data. By default the dashboard opens the bundled demo. Set `auto_discover = TRUE` to open the newest completed ORB from the shared registry or nearby suite data directories and list other completed ORBs in the selectors.
+-   The ORB manifest identifies the species and metadata file. The model run’s
+    manifest points to the tasks and matrices tables, which describe each model.
+-   Pass a source ORB, an amRml export, or a folder of ORBs to
+    `launchAMRDashboard(results_root = ...)`. An amRdata data folder also
+    picks up bundles under `<dataset>/orb-exports/`. By default the dashboard
+    opens the bundled demo. Set `auto_discover = TRUE` to find completed ORBs
+    in the shared registry and nearby suite data directories.
 -   The bundled demo data is a small copy of a *Shigella sonnei* ORB
     with one amRml run, made by `data-raw/demo_orb.R`.
+
+### Live CRAP scoring
+
+Export a completed run with amRml and point amRviz at that export:
+
+```r
+orb <- amRml::exportORB("/path/to/ORB/amRml/run")
+shiny::runApp(amRviz::launchAMRDashboard(results_root = orb))
+```
+
+Both export profiles include live evidence when the source run has saved
+rescoring parameters and per-seed scores. Select one run and turn on
+**CRAP scoring** in **Network**.
+
+The controls start at 0.75 for **MCC above shuffled**, the 75th percentile
+for **Feature rank cutoff**, and 75% for **Cumulative contribution cutoff**.
+Use the switch beside any slider to turn its limit off. Clicking or adjusting
+the slider switches it back on. The cumulative cutoff includes the feature
+that crosses the cutoff. **Minimum seed coverage** uses the saved profile
+and counts the original fitted seeds.
+
+amRviz saves the default and zero-MCC summaries to BiocFileCache as they
+are computed. It reuses them when the rescoring inputs match and computes
+them in memory if the cache is unavailable.
+
+**MCC above shuffled** filters seed fits before features are summarized.
+In **Drugs → features**, use **Top features per type, per drug** to set the
+limit (two by default). In **Drugs → dyads**,
+**Top dyads per drug** ranks dyads using all qualifying CRAP features,
+with contribution breaking score ties. Hover over a dyad for its rank
+score, and use the separate toggles to show recorded dyad members or
+scoring features.
 
 ## Data schema
 
