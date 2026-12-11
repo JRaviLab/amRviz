@@ -137,3 +137,26 @@ test_that("the Sankey groups less common countries by region", {
   all <- metadataSankey(df, top_countries = 30)
   expect_setequal(all$nodes$label[all$nodes$tier == "country"], unique(df$genome.isolation_country))
 })
+
+test_that("the Sankey can label drugs and classes by code alone", {
+  expect_equal(
+    .sankey_label(
+      c("trimethoprim-sulfamethoxazole (SXT)", "aminoglycosides (AMG)", "colistin"),
+      style = "codes"
+    ),
+    c("SXT", "AMG", "colistin")
+  )
+  df <- data.frame(
+    genome_drug.resistant_phenotype = "Resistant",
+    genome_drug.antibiotic = "trimethoprim-sulfamethoxazole (SXT)",
+    genome.isolation_country = "France",
+    genome.host_common_name = "Human",
+    genome.isolation_source = "blood",
+    drug_class = "trimethoprim-sulfonamides (TMD-SUL)",
+    stringsAsFactors = FALSE
+  )
+  flow <- metadataSankey(df, drug_labels = "codes")
+  labels <- split(flow$nodes$label, flow$nodes$tier)
+  expect_equal(labels$drug, "SXT")
+  expect_equal(labels$drug_class, "TMD-SUL")
+})

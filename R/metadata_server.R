@@ -99,7 +99,8 @@ metadataServer <- function(id, results_root = NULL) {
       }
       makeMetadataSankey(m,
         drug_classes = input$metadata_sankey_classes,
-        top_countries = input$metadata_sankey_countries %||% 8
+        top_countries = input$metadata_sankey_countries %||% 8,
+        drug_labels = input$metadata_sankey_drug_labels %||% "short"
       )
     })
 

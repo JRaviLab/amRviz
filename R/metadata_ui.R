@@ -174,6 +174,16 @@ metadataUI <- function(id) {
                     style = "font-size: 13px;"
                   ),
                   min = 1, max = 30, value = 8, step = 1, width = "100%"
+                ),
+                shiny::radioButtons(
+                  inputId = ns("metadata_sankey_drug_labels"),
+                  label = shiny::tags$label(
+                    "Drug and class labels",
+                    style = "font-size: 13px;"
+                  ),
+                  choices = c("Short names" = "short", "Codes only" = "codes"),
+                  selected = "short",
+                  inline = TRUE
                 )
               )
             ),
