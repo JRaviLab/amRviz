@@ -330,21 +330,23 @@ makeMetadataSankey <- function(data, drug_classes = NULL,
   if (is.null(flow)) {
     return(NULL)
   }
+  # networkD3 keeps only a group's first word when picking its color, so the
+  # groups go in with no spaces.
+  key <- function(x) gsub("\\s+", "_", x)
   nodes <- as.data.frame(flow$nodes)
+  nodes$group <- key(nodes$group)
   links <- data.frame(
     source = match(flow$links$from, nodes$id) - 1,
     target = match(flow$links$to, nodes$id) - 1,
     value = flow$links$records,
-    group = flow$links$drug_class
+    group = key(flow$links$drug_class)
   )
 
   # Sankey-specific muted palette. Resistant and Susceptible take the phenotype
-  # colours the other plots use; remaining range colors are deliberately lower-
+  # colours the other plots use; the class colors are deliberately lower-
   # saturation than META_COLORS so the translucent link bands don't read as
   # bright pastels at the Sankey's default opacity.
-  range_colors <- c(
-    PHENOTYPE_COLORS[["Resistant"]], # amber
-    PHENOTYPE_COLORS[["Susceptible"]], # blue
+  class_palette <- c(
     "#7a8a9b", # muted slate blue
     "#c4a991", # dusty peach
     "#9ab18a", # sage green
@@ -356,10 +358,18 @@ makeMetadataSankey <- function(data, drug_classes = NULL,
     "#d4735e", # terracotta
     "#6a6f4e" # olive
   )
+  # A fixed color for every group, so changing the classes, countries or
+  # labels shown never reshuffles them. Each class keeps its place among all
+  # the species' classes.
+  domain <- key(c("Resistant", "Susceptible", flow$classes, .SANKEY_NEUTRAL))
+  colors <- c(
+    PHENOTYPE_COLORS[["Resistant"]], PHENOTYPE_COLORS[["Susceptible"]],
+    rep_len(class_palette, length(flow$classes)), "#b8b8b8"
+  )
+  json <- function(x) paste0('["', paste(x, collapse = '","'), '"]')
   colour_scale <- networkD3::JS(paste0(
-    'd3.scaleOrdinal().domain(["Resistant","Susceptible"]).range(["',
-    paste(range_colors, collapse = '","'),
-    '"])'
+    "d3.scaleOrdinal().domain(", json(domain), ").range(", json(colors),
+    ").unknown('#b8b8b8')"
   ))
 
   networkD3::sankeyNetwork(
@@ -369,6 +379,7 @@ makeMetadataSankey <- function(data, drug_classes = NULL,
     Target = "target",
     Value = "value",
     NodeID = "label",
+    NodeGroup = "group",
     LinkGroup = "group",
     colourScale = colour_scale,
     fontSize = 12,
@@ -963,6 +974,9 @@ metadataBySource <- function(meta, top_n = 10) {
 # Label for a Sankey host or isolation source with no value recorded.
 .SANKEY_MISSING <- "not recorded"
 
+# Color group for Sankey country, host and source nodes, drawn in one gray.
+.SANKEY_NEUTRAL <- ".neutral"
+
 # Longest drug or drug class name shown in full on the Sankey; longer names
 # are cut short so the labels don't overlap.
 .SANKEY_NAME_CHARS <- 16L
@@ -1035,9 +1049,11 @@ metadataBySource <- function(meta, top_n = 10) {
 #' @param top_countries Number of countries shown by name.
 #' @param drug_labels "short" for shortened names with codes, or "codes" for
 #'   the codes alone.
-#' @return A list of `nodes` (`id`, unique across tiers, `label` and `tier`)
-#'   and `links` (`from` and `to` node ids, `records`, and the `drug_class`
-#'   that colors them), or NULL when there is nothing to draw.
+#' @return A list of `nodes` (`id`, unique across tiers, `label`, `tier` and
+#'   the color `group`), `links` (`from` and `to` node ids, `records`, and the
+#'   `drug_class` that colors them) and `classes` (every drug class in `meta`,
+#'   sorted, which fixes each class's color), or NULL when there is nothing to
+#'   draw.
 #' @keywords internal
 #' @noRd
 metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3,
@@ -1080,6 +1096,8 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3,
       sort(table(df$drug_class), decreasing = TRUE), max_classes
     ))
   }
+  # Every class for this species, so each keeps its color whichever are shown.
+  all_classes <- sort(unique(df$drug_class))
   df <- df[df$drug_class %in% drug_classes, , drop = FALSE]
   if (!nrow(df)) {
     return(NULL)
@@ -1105,11 +1123,22 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3,
     tibble::tibble(label = unique(df[[tier]]), tier = tier)
   })) |>
     dplyr::mutate(id = id(.data$tier, .data$label), .before = 1)
+  # Color group: phenotypes by name, drug classes by class, drugs by their
+  # class, and every other node in one neutral group.
+  drug_class_of <- df$drug_class[match(nodes$label, df$drug)]
+  nodes$group <- dplyr::case_when(
+    nodes$tier %in% c("phenotype", "drug_class") ~ nodes$label,
+    nodes$tier == "drug" ~ drug_class_of,
+    TRUE ~ .SANKEY_NEUTRAL
+  )
   # Shorter drug and drug class names, so the labels don't overlap.
   short <- nodes$tier %in% c("drug", "drug_class")
   nodes$label[short] <- .sankey_label(nodes$label[short], drug_labels)
 
-  list(nodes = nodes, links = links[c("from", "to", "records", "drug_class")])
+  list(
+    nodes = nodes, links = links[c("from", "to", "records", "drug_class")],
+    classes = all_classes
+  )
 }
 
 

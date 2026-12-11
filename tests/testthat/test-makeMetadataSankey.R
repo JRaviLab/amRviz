@@ -160,3 +160,30 @@ test_that("the Sankey can label drugs and classes by code alone", {
   expect_equal(labels$drug, "SXT")
   expect_equal(labels$drug_class, "TMD-SUL")
 })
+
+test_that("Sankey colors stay the same whatever labels, countries or classes are shown", {
+  skip_if_not_installed("networkD3")
+  df <- data.frame(
+    genome_drug.resistant_phenotype = c("Resistant", "Susceptible", "Resistant", "Resistant"),
+    genome_drug.antibiotic = c("ampicillin (AMP)", "ampicillin (AMP)", "gentamicin (GEN)", "tetracycline (TET)"),
+    genome.isolation_country = c("Australia", "China", "India", "France"),
+    genome.host_common_name = "Human",
+    genome.isolation_source = "blood",
+    drug_class = c("penicillins (PEN)", "penicillins (PEN)", "aminoglycosides (AMG)", "tetracyclines (TET)"),
+    stringsAsFactors = FALSE
+  )
+  flow <- metadataSankey(df, drug_classes = c("penicillins (PEN)", "aminoglycosides (AMG)"))
+  group <- stats::setNames(flow$nodes$group, flow$nodes$id)
+  # Drugs take their class's color; places and hosts share one neutral color.
+  expect_equal(group[["drug:ampicillin (AMP)"]], "penicillins (PEN)")
+  expect_equal(group[["drug_class:aminoglycosides (AMG)"]], "aminoglycosides (AMG)")
+  expect_equal(unique(group[startsWith(names(group), "country:")]), .SANKEY_NEUTRAL)
+  # Every class of the species is in the color domain, even ones not shown.
+  expect_equal(flow$classes, sort(unique(df$drug_class)))
+
+  scale <- function(...) makeMetadataSankey(df, ...)$x$options$colourScale
+  base <- scale(drug_classes = "penicillins (PEN)")
+  expect_identical(scale(drug_classes = "penicillins (PEN)", drug_labels = "codes"), base)
+  expect_identical(scale(drug_classes = "penicillins (PEN)", top_countries = 1), base)
+  expect_identical(scale(drug_classes = c("penicillins (PEN)", "tetracyclines (TET)")), base)
+})
