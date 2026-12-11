@@ -91,7 +91,7 @@ test_that("metadataSankey keeps a value that appears in two tiers as two nodes",
   meta <- meta_rows()
   meta$genome.isolation_source <- meta$genome.host_common_name
   flow <- metadataSankey(meta)
-  expect_named(flow$nodes, c("id", "label", "tier"))
+  expect_named(flow$nodes, c("id", "label", "tier", "group"))
   expect_equal(sum(flow$nodes$label == "human"), 2)
   expect_true(all(c(flow$links$from, flow$links$to) %in% flow$nodes$id))
   expect_null(metadataSankey(meta[0, ]))

@@ -313,31 +313,40 @@ makeIsolationSourcesPlot <- function(data) {
 #' @param data Metadata tibble (one row per genome-drug record).
 #' @param drug_classes Drug classes to keep (NULL = top `max_classes` by count).
 #' @param max_classes Number of top drug classes to keep when none are given.
+#' @param top_countries Number of countries shown by name; the rest are
+#'   grouped by continent.
+#' @param drug_labels "short" for shortened drug and class names with their
+#'   codes, or "codes" for the codes alone.
 #' @return A `networkD3` sankeyNetwork widget, or NULL when there is nothing to
 #'   draw.
 #' @keywords internal
 #' @noRd
 makeMetadataSankey <- function(data, drug_classes = NULL,
-                               max_classes = 3) {
-  flow <- metadataSankey(data, drug_classes, max_classes)
+                               max_classes = 3, top_countries = 8,
+                               drug_labels = "short") {
+  flow <- metadataSankey(
+    data, drug_classes, max_classes, top_countries, drug_labels
+  )
   if (is.null(flow)) {
     return(NULL)
   }
+  # networkD3 keeps only a group's first word when picking its color, so the
+  # groups go in with no spaces.
+  key <- function(x) gsub("\\s+", "_", x)
   nodes <- as.data.frame(flow$nodes)
+  nodes$group <- key(nodes$group)
   links <- data.frame(
     source = match(flow$links$from, nodes$id) - 1,
     target = match(flow$links$to, nodes$id) - 1,
     value = flow$links$records,
-    group = flow$links$drug_class
+    group = key(flow$links$drug_class)
   )
 
   # Sankey-specific muted palette. Resistant and Susceptible take the phenotype
-  # colours the other plots use; remaining range colors are deliberately lower-
+  # colours the other plots use; the class colors are deliberately lower-
   # saturation than META_COLORS so the translucent link bands don't read as
   # bright pastels at the Sankey's default opacity.
-  range_colors <- c(
-    PHENOTYPE_COLORS[["Resistant"]], # amber
-    PHENOTYPE_COLORS[["Susceptible"]], # blue
+  class_palette <- c(
     "#7a8a9b", # muted slate blue
     "#c4a991", # dusty peach
     "#9ab18a", # sage green
@@ -349,10 +358,18 @@ makeMetadataSankey <- function(data, drug_classes = NULL,
     "#d4735e", # terracotta
     "#6a6f4e" # olive
   )
+  # A fixed color for every group, so changing the classes, countries or
+  # labels shown never reshuffles them. Each class keeps its place among all
+  # the species' classes.
+  domain <- key(c("Resistant", "Susceptible", flow$classes, .SANKEY_NEUTRAL))
+  colors <- c(
+    PHENOTYPE_COLORS[["Resistant"]], PHENOTYPE_COLORS[["Susceptible"]],
+    rep_len(class_palette, length(flow$classes)), "#b8b8b8"
+  )
+  json <- function(x) paste0('["', paste(x, collapse = '","'), '"]')
   colour_scale <- networkD3::JS(paste0(
-    'd3.scaleOrdinal().domain(["Resistant","Susceptible"]).range(["',
-    paste(range_colors, collapse = '","'),
-    '"])'
+    "d3.scaleOrdinal().domain(", json(domain), ").range(", json(colors),
+    ").unknown('#b8b8b8')"
   ))
 
   networkD3::sankeyNetwork(
@@ -362,6 +379,7 @@ makeMetadataSankey <- function(data, drug_classes = NULL,
     Target = "target",
     Value = "value",
     NodeID = "label",
+    NodeGroup = "group",
     LinkGroup = "group",
     colourScale = colour_scale,
     fontSize = 12,
@@ -953,22 +971,93 @@ metadataBySource <- function(meta, top_n = 10) {
 }
 
 
+# Label for a Sankey host or isolation source with no value recorded.
+.SANKEY_MISSING <- "not recorded"
+
+# Color group for Sankey country, host and source nodes, drawn in one gray.
+.SANKEY_NEUTRAL <- ".neutral"
+
+# Longest drug or drug class name shown in full on the Sankey; longer names
+# are cut short so the labels don't overlap.
+.SANKEY_NAME_CHARS <- 16L
+
+#' Short Sankey label for a drug or drug class
+#'
+#' Shortens the name before the abbreviation that `.label_drugs()` adds, so
+#' "trimethoprim-sulfamethoxazole (SXT)" becomes "trimethoprim-... (SXT)".
+#'
+#' @param x Drug or drug class labels, "name (CODE)" or just a name.
+#' @param style "short" for the shortened name and code, or "codes" for the
+#'   code alone ("SXT"); a label with no code keeps its shortened name.
+#' @return Labels with the name cut to `.SANKEY_NAME_CHARS` characters plus an
+#'   ellipsis; the abbreviation is kept whole.
+#' @keywords internal
+#' @noRd
+.sankey_label <- function(x, style = c("short", "codes")) {
+  style <- match.arg(style)
+  pattern <- "^(.*\\S) \\(([^()]+)\\)$"
+  has_code <- grepl(pattern, x)
+  name <- ifelse(has_code, sub(pattern, "\\1", x), x)
+  code <- ifelse(has_code, sub(pattern, " (\\2)", x), "")
+  if (style == "codes") {
+    name[has_code] <- sub(pattern, "\\2", x[has_code])
+    code[has_code] <- ""
+  }
+  name <- gsub("_", " ", name, fixed = TRUE)
+  long <- nchar(name) > .SANKEY_NAME_CHARS
+  name[long] <- paste0(
+    trimws(substr(name[long], 1, .SANKEY_NAME_CHARS - 1)), "…"
+  )
+  paste0(name, code)
+}
+
+#' Group the less common countries by continent
+#'
+#' @param country Country names.
+#' @param top_n Number of countries, by record count, that keep their own name.
+#' @return `country`, with the rest renamed "Other: <continent>", or
+#'   "Other countries" when the continent is unknown.
+#' @keywords internal
+#' @noRd
+.group_countries <- function(country, top_n) {
+  top <- names(utils::head(sort(table(country), decreasing = TRUE), top_n))
+  rest <- !country %in% top
+  continent <- suppressWarnings(countrycode::countrycode(
+    country[rest], "country.name", "continent"
+  ))
+  country[rest] <- ifelse(
+    is.na(continent), "Other countries", paste0("Other: ", continent)
+  )
+  country
+}
+
 #' Nodes and links for the resistance-flow Sankey
 #'
 #' Flows from phenotype to drug class, drug, country, host and isolation
 #' source, for the chosen drug classes (or the top `max_classes` by records).
-#' Records missing any tier are left out. Isolation sources beyond the 8 most
-#' recorded are grouped as "other".
+#' A missing host or isolation source is shown as "not recorded"; records
+#' missing a phenotype, drug, drug class or valid country are left out.
+#' Countries beyond the `top_countries` most recorded are grouped by
+#' continent, and isolation sources beyond the 8 most recorded as "other".
+#' Long drug and drug class names are shortened, keeping the abbreviation, or
+#' shown as the abbreviation alone.
+#' Link widths count genome-drug records, not genomes.
 #'
 #' @param meta Metadata tibble (one row per genome-drug record).
 #' @param drug_classes Drug classes to keep (NULL = top `max_classes`).
 #' @param max_classes Number of top drug classes to keep when none are given.
-#' @return A list of `nodes` (`id`, unique across tiers, `label` and `tier`)
-#'   and `links` (`from` and `to` node ids, `records`, and the `drug_class`
-#'   that colors them), or NULL when there is nothing to draw.
+#' @param top_countries Number of countries shown by name.
+#' @param drug_labels "short" for shortened names with codes, or "codes" for
+#'   the codes alone.
+#' @return A list of `nodes` (`id`, unique across tiers, `label`, `tier` and
+#'   the color `group`), `links` (`from` and `to` node ids, `records`, and the
+#'   `drug_class` that colors them) and `classes` (every drug class in `meta`,
+#'   sorted, which fixes each class's color), or NULL when there is nothing to
+#'   draw.
 #' @keywords internal
 #' @noRd
-metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
+metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3,
+                           top_countries = 8, drug_labels = "short") {
   required <- c(
     "genome_drug.resistant_phenotype", "genome_drug.antibiotic",
     "genome.isolation_country", "genome.host_common_name",
@@ -985,13 +1074,18 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
       drug_class = .data$drug_class,
       drug = .data$genome_drug.antibiotic,
       country = .data$genome.isolation_country,
-      host = .clean_category(.data$genome.host_common_name),
-      source = .clean_category(.data$genome.isolation_source)
+      # Many genomes have no host or isolation source; dropping them would
+      # drop whole countries (e.g. every Australian S. sonnei genome).
+      host = dplyr::coalesce(
+        .clean_category(.data$genome.host_common_name), .SANKEY_MISSING
+      ),
+      source = dplyr::coalesce(
+        .clean_category(.data$genome.isolation_source), .SANKEY_MISSING
+      )
     ) |>
     dplyr::filter(
       .data$phenotype %in% c("Resistant", "Susceptible"),
-      !is.na(.data$drug_class), !is.na(.data$drug),
-      !is.na(.data$host), !is.na(.data$source)
+      !is.na(.data$drug_class), !is.na(.data$drug)
     )
   if (!nrow(df)) {
     return(NULL)
@@ -1002,12 +1096,15 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
       sort(table(df$drug_class), decreasing = TRUE), max_classes
     ))
   }
+  # Every class for this species, so each keeps its color whichever are shown.
+  all_classes <- sort(unique(df$drug_class))
   df <- df[df$drug_class %in% drug_classes, , drop = FALSE]
   if (!nrow(df)) {
     return(NULL)
   }
   top_sources <- names(utils::head(sort(table(df$source), decreasing = TRUE), 8))
   df$source[!df$source %in% top_sources] <- "other"
+  df$country <- .group_countries(df$country, top_countries)
 
   # A node's id includes its tier, so a value appearing in two tiers (a host
   # and an isolation source both called "human") stays two nodes.
@@ -1026,8 +1123,22 @@ metadataSankey <- function(meta, drug_classes = NULL, max_classes = 3) {
     tibble::tibble(label = unique(df[[tier]]), tier = tier)
   })) |>
     dplyr::mutate(id = id(.data$tier, .data$label), .before = 1)
+  # Color group: phenotypes by name, drug classes by class, drugs by their
+  # class, and every other node in one neutral group.
+  drug_class_of <- df$drug_class[match(nodes$label, df$drug)]
+  nodes$group <- dplyr::case_when(
+    nodes$tier %in% c("phenotype", "drug_class") ~ nodes$label,
+    nodes$tier == "drug" ~ drug_class_of,
+    TRUE ~ .SANKEY_NEUTRAL
+  )
+  # Shorter drug and drug class names, so the labels don't overlap.
+  short <- nodes$tier %in% c("drug", "drug_class")
+  nodes$label[short] <- .sankey_label(nodes$label[short], drug_labels)
 
-  list(nodes = nodes, links = links[c("from", "to", "records", "drug_class")])
+  list(
+    nodes = nodes, links = links[c("from", "to", "records", "drug_class")],
+    classes = all_classes
+  )
 }
 
 

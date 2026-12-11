@@ -122,8 +122,9 @@ test_that("holdout top features explain a drug with only cross-tested models", {
         drug_cross_model_comparison_id = "FLQ",
         cross_model_comparison = "country", cross_model_top_n_features = 5
       )
+      # The placeholder wraps long messages onto lines split by <br>.
       expect_match(
-        output$cross_model_feature_importance_plot,
+        gsub("<br>", " ", output$cross_model_feature_importance_plot, fixed = TRUE),
         "No fluoroquinolones (FLQ) models were trained and tested within a single country",
         fixed = TRUE
       )
