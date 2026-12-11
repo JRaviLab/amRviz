@@ -14,12 +14,7 @@
 .RESCORING_DYADS <- "qualified_dyads.parquet"
 .RESCORING_MODELS <- "optimal_models.parquet"
 
-# The feature types the rescoring tables use, under the names the tabs use,
-# and the prefixes a dyad's `variables_csv` gives them.
-.RESCORING_TYPES <- c(
-  AMRFinder = "args", COG = "cogs", Pfam = "domains",
-  gene = "genes", protein = "proteins", DefenseCas = "DefenseCas", struct = "struct"
-)
+# Feature prefixes in a dyad's `variables_csv`.
 .RESCORING_PREFIXES <- c(
   amr = "args", cog = "cogs", pfam = "domains",
   gene = "genes", protein = "proteins", defense = "DefenseCas", struct = "struct"
@@ -76,7 +71,7 @@
   }
   named <- function(rows) {
     if (nrow(rows)) {
-      rows$feature_type <- unname(.RESCORING_TYPES[rows$feature_type])
+      rows$feature_type <- unname(.AMRML_FEATURE_TYPES[rows$feature_type])
     }
     rows
   }
@@ -177,14 +172,13 @@ rescoringAll <- function() {
 #' @keywords internal
 #' @noRd
 rescoredModels <- function(models, bug, thresholds = rescoringDefaults()) {
-  if (is.null(models) || !nrow(models)) {
-    return(tibble::tibble())
-  }
+  if (is.null(models)) return(tibble::tibble())
+  if (!nrow(models)) return(models)
   models |>
     dplyr::filter(
       normalize_species(.data$species) %in% normalize_species(bug),
       .data$nonshuffled_MCC >= thresholds$mcc - 1e-12,
-      .data$MCC_diff >= thresholds$delta_mcc - 1e-12
+      thresholds$delta_mcc == -Inf | .data$MCC_diff >= thresholds$delta_mcc - 1e-12
     )
 }
 
@@ -218,8 +212,8 @@ rescoredDrugScores <- function(models) {
 #'
 #' Follows the selection in amRml's rescoring. Per drug or class, a feature row
 #' is kept when its rank score reaches `quantile` of the drug's rows, it is in
-#' the core group (the share before it is below `core`) and its cumulative
-#' share is at most `cumulative`. Rows are then collapsed across encodings,
+#' the core group (the share before it is below `core`) and starts before the
+#' `cumulative` cutoff, including the row that crosses it. Rows are collapsed across encodings,
 #' keeping the best, and optionally kept only when they pass in both.
 #'
 #' @param features The `features` of loadRescoring().
@@ -262,7 +256,7 @@ rescoredFeatures <- function(features, bug, thresholds = rescoringDefaults(),
     dplyr::filter(
       .data$median_rank_score >= .data$cutoff - 1e-12,
       .data$median_prior_cum_contrib < thresholds$core,
-      .data$median_cum_contrib <= thresholds$cumulative
+      thresholds$cumulative == Inf | .data$median_prior_cum_contrib < thresholds$cumulative
     )
   if (isTRUE(thresholds$both_subtypes)) {
     rows <- rows |>

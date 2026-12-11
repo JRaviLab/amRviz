@@ -68,14 +68,6 @@
     return(tibble::tibble())
   }
 
-  # Map UI scale label to singular for annotated file matching
-  scale <- dplyr::case_when(
-    model_scale == "proteins" ~ "protein",
-    model_scale == "domains" ~ "domain",
-    model_scale == "genes" ~ "gene",
-    TRUE ~ model_scale
-  )
-
   bug_norm <- normalize_species(bug)
 
   # Filter top features using new amRml column names:
@@ -99,106 +91,7 @@
     return(tibble::tibble())
   }
 
-  # TODO(HMMER PR): restore COG/ARG annotation join once cross-scale features
-  # land. Attempt to load annotated files for COG name lookup
-  # ann_dirs <- c(
-  #   annotated_dir,
-  #   system.file("extdata", "Annotated", package = "amRviz")
-  # )
-  # ann_dirs <- ann_dirs[!is.null(ann_dirs) & nzchar(ann_dirs) & dir.exists(ann_dirs)]
-
-  # annotated_files <- character(0)
-  # if (length(ann_dirs) > 0) {
-  #   annotated_files <- unlist(lapply(ann_dirs, function(d) {
-  #     fls <- list.files(
-  #       d,
-  #       pattern = stringr::str_flatten(bug_norm, collapse = "|"),
-  #       full.names = TRUE
-  #     )
-  #     Filter(function(x) grepl(scale, x, fixed = TRUE), fls)
-  #   }))
-  # }
-
-  # has_annotation <- length(annotated_files) > 0
-
-  # if (has_annotation) {
-  #   annotated_table <- purrr::map_dfr(annotated_files, function(x) {
-  #     sp <- stringr::str_extract(basename(x), SPECIES_PATTERN)
-  #     arrow::read_parquet(x) |>
-  #       dplyr::mutate(species = normalize_species(sp))
-  #   })
-
-    # join_by_expr <- switch(paste(group_column, scale, sep = "_"),
-    #   "species_protein" = join_by(Variable == "proteinID", "species" == "species"),
-    #   "species_domain" = join_by(Variable == "PfamID", "species" == "species"),
-    #   "species_gene" = join_by(Variable == "Gene", "species" == "species"),
-    #   "drug_or_class_protein" = join_by(Variable == "proteinID"),
-    #   "drug_or_class_domain" = join_by(Variable == "PfamID"),
-    #   "drug_or_class_gene" = join_by(Variable == "Gene"),
-    #   NULL
-    # )
-
-    # if (scale == "protein") {
-    #   annotated_table <- annotated_table |>
-    #     dplyr::mutate(proteinID = stringr::str_replace(.data$proteinID, "\\|", "."))
-    # }
-    # if (scale == "domain") {
-    #   top_features_df <- top_features_df |>
-    #     dplyr::mutate(Variable = stringr::str_split_i(.data$Variable, "_", 1))
-    # }
-
-    # if (!is.null(join_by_expr)) {
-    #   top_features_df <- tryCatch(
-    #     top_features_df |>
-    #       dplyr::inner_join(annotated_table, by = join_by_expr) |>
-    #       dplyr::filter(!is.na(.data$cluster_name)),
-    #     error = function(e) {
-    #       message("Annotation join failed: ", conditionMessage(e))
-    #       top_features_df
-    #     }
-    #   )
-    # }
- #}
-
-  # If no annotation join produced cluster_name, fall back to Variable
-  # if (!"cluster_name" %in% names(top_features_df)) {
-  #   top_features_df <- top_features_df |>
-  #     dplyr::mutate(cluster_name = .data$Variable)
-  # }
-
-  # Replace opaque feature IDs (e.g. "group_6367") with human-readable names
-  # from {scale}_names.parquet when available.
-  # name_map <- load_feature_name_map(
-  #   species_code = bug_norm[1],
-  #   model_scale = model_scale,
-  #   amrdata_root = amrdata_root,
-  #   results_root = results_root
-  # )
-  # if (!is.null(name_map) && nrow(name_map)) {
-  #   # Domain variables in top features look like "PF21279_IPR...": split
-  #   # on "_" to extract the join key.
-  #   join_key <- if (scale == "domain") {
-  #     stringr::str_split_i(top_features_df$cluster_name, "_", 1)
-  #   } else {
-  #     top_features_df$cluster_name
-  #   }
-  #   lookup <- stats::setNames(name_map$label, name_map$Variable)
-  #   new_label <- lookup[join_key]
-  #   # Keep original id only when no label is available or it's blank
-  #   replace <- !is.na(new_label) & nzchar(new_label)
-  #   top_features_df$cluster_name[replace] <- paste0(
-  #     top_features_df$cluster_name[replace],
-  #     " (", new_label[replace], ")"
-  #   )
-  # }
-  # if (!nrow(top_features_df)) {
-  #   return(NULL)
-  # }
-
-  # Enrich per-species so each subset uses its own species_code, then drop
-  # features that didn't match an annotation (nothing to place on the y-axis).
-  # Without any cluster annotations (amRml runs on ORBs have no
-  # cluster_feature.parquet yet), label each feature by its ID instead.
+  # Add feature labels when the cluster annotation lookup is available.
   top_features_df <- dplyr::bind_rows(lapply(
     unique(top_features_df$species),
     function(sp) enrich_with_annotations(
@@ -285,7 +178,8 @@ featureImportanceTable <- function(data, bug, amr_drug, model_scale, data_type_,
 #' `shuffled`, `strat_label`, `strat_value`, `strat_value_test`, `cross_test`,
 #' `species_label`, `metadata_path`), drugs and classes are named in full, as
 #' "gentamicin (GEN)", and `Sign` becomes `direction` ("Resistant" or
-#' "Susceptible").
+#' "Susceptible"). Source ORB identity is kept for the COG chart and hidden
+#' from the displayed table.
 #'
 #' @inheritParams featureImportanceTable
 #' @param names Name lookups from amrNames().
@@ -302,6 +196,10 @@ featureImportanceRows <- function(data, bug, amr_drug, model_scale, data_type_,
   group_column <- .feature_group_column(feature_importance_tabset)
   shown <- .feature_table(rows, group_column, top_n_features)
   rows <- dplyr::semi_join(rows, shown, by = c(group_column, "cluster_name"))
+  rows <- .enrich_orb_feature_hits(rows)
+  if ("metadata_path" %in% names(rows)) {
+    rows$source_orb_id <- dplyr::coalesce(rows[["source_orb_id"]] %||% NA_character_, rows$metadata_path)
+  }
   # cluster_name only adds anything when annotations named the features.
   if (identical(rows$cluster_name, rows$Variable)) {
     rows$cluster_name <- NULL
@@ -468,69 +366,49 @@ makeFeatureImportancePlot <- function(
 #' Counts cluster occurrences across the features in an annotation-enriched
 #' top-features tibble and shows the `top_n` most frequent.
 #'
-#' @param enriched_tbl Annotation-enriched top-features tibble (needs a `cluster`
-#'   column; see enrich_with_annotations()).
-#' @param top_n Number of clusters to display.
+#' @param enriched_tbl Top features with COG annotations or legacy protein clusters.
+#' @param top_n Number of categories to display.
 #' @return A horizontal plotly bar chart (empty placeholder when there are no
 #'   annotations).
 #' @keywords internal
 #' @noRd
 makeClusterBarChart <- function(enriched_tbl, top_n = 15) {
-  if (is.null(enriched_tbl) || !nrow(enriched_tbl) ||
-    !"cluster" %in% names(enriched_tbl)) {
+  if (is.null(enriched_tbl) || !nrow(enriched_tbl)) {
     return(plotly_placeholder("No annotations available"))
   }
 
-  # Split the comma-separated cluster cells and count occurrences per Variable.
-  cluster_df <- enriched_tbl |>
-    dplyr::filter(!is.na(.data$cluster), nzchar(.data$cluster)) |>
-    dplyr::select("Variable", "cluster", dplyr::any_of("cluster_name")) |>
-    dplyr::distinct()
-
-  if (!nrow(cluster_df)) {
-    return(plotly_placeholder("No clusters in selection"))
+  if ("COG" %in% names(enriched_tbl)) {
+    counts <- enriched_tbl |>
+      dplyr::select(dplyr::any_of(c("source_orb_id", "species", "feature_type")), "Variable", "COG") |>
+      dplyr::distinct() |>
+      tidyr::separate_rows("COG", sep = ",") |>
+      dplyr::mutate(COG = trimws(.data$COG)) |>
+      dplyr::filter(!is.na(.data$COG), nzchar(.data$COG)) |>
+      dplyr::distinct() |>
+      dplyr::count(label = .data$COG, name = "n")
+    title <- "COGs mapped to top features"
+  } else if ("cluster" %in% names(enriched_tbl)) {
+    if (!"cluster_name" %in% names(enriched_tbl)) enriched_tbl$cluster_name <- NA_character_
+    counts <- enriched_tbl |>
+      dplyr::filter(!is.na(.data$cluster), nzchar(.data$cluster)) |>
+      dplyr::distinct(.data$Variable, .data$cluster, .data$cluster_name) |>
+      dplyr::count(.data$cluster, .data$cluster_name, name = "n") |>
+      dplyr::mutate(label = dplyr::if_else(
+        is.na(.data$cluster_name) | !nzchar(.data$cluster_name), .data$cluster,
+        paste0(.data$cluster, ": ", stringr::str_trunc(.data$cluster_name, 40))
+      ))
+    title <- "Top protein clusters mapped to top features"
+  } else {
+    return(plotly_placeholder("No annotations available"))
   }
-
-  # cluster_name is optional on the input; dplyr::count() below needs the
-  # column to exist even when every value is NA.
-  if (!"cluster_name" %in% names(cluster_df)) {
-    cluster_df$cluster_name <- NA_character_
+  if (!nrow(counts)) {
+    return(plotly_placeholder(
+      if ("COG" %in% names(enriched_tbl)) "No COGs in selection" else "No clusters in selection"
+    ))
   }
-
-  # TODO(HMMER PR): restore per-feature COG splitting once cross-scale
-  # features land. This pairs with the annotation-join TODO above.
-  # rows <- do.call(rbind, lapply(seq_len(nrow(cluster_df)), function(i) {
-  #   cogs <- trimws(strsplit(cluster_df$COG[i], ",", fixed = TRUE)[[1]])
-  #   # .clean_cog_name() strips "NA" placeholder tokens the source stuffs in.
-  #   clean <- if ("COG_name" %in% names(cluster_df)) {
-  #     .clean_cog_name(cluster_df$COG_name[i])
-  #   } else {
-  #     NA_character_
-  #   }
-  #   names <- if (!is.na(clean)) {
-  #     n <- trimws(strsplit(clean, ";", fixed = TRUE)[[1]])
-  #     rep_len(n, length(cogs))
-  #   } else {
-  #     rep(NA_character_, length(cogs))
-  #   }
-  #   data.frame(COG = cogs, COG_name = names, stringsAsFactors = FALSE)
-  # }))
-
-  counts <- cluster_df |>
-    dplyr::filter(nzchar(.data$cluster)) |>
-    dplyr::count(.data$cluster, .data$cluster_name, name = "n") |>
-    dplyr::arrange(dplyr::desc(.data$n)) |>
-    dplyr::slice_head(n = top_n) |>
-    dplyr::mutate(
-      label = dplyr::if_else(
-        is.na(.data$cluster_name) | !nzchar(.data$cluster_name),
-        .data$cluster,
-        paste0(
-          .data$cluster, ": ",
-          stringr::str_trunc(.data$cluster_name, 40)
-        )
-      )
-    )
+  counts <- counts |>
+    dplyr::arrange(dplyr::desc(.data$n), .data$label) |>
+    dplyr::slice_head(n = top_n)
 
   counts$label <- factor(counts$label, levels = rev(counts$label))
 
@@ -547,7 +425,7 @@ makeClusterBarChart <- function(enriched_tbl, top_n = 15) {
   ) |>
     plotly::layout(
       title = list(
-        text = "Top protein clusters mapped to top features",
+        text = title,
         x = 0, font = list(size = 13)
       ),
       xaxis = list(title = "Features"),
@@ -584,7 +462,7 @@ makeClusterBarChart <- function(enriched_tbl, top_n = 15) {
 #' Build an interactive feature-importance table
 #'
 #' Formats numeric columns, reorders to a preferred column order, and renders
-#' clickable links (accession -> NCBI, cluster -> BV-BRC, COG -> NCBI COG) as a
+#' clickable links (accession -> NCBI, cluster -> BV-BRC) as a
 #' DT datatable.
 #'
 #' @param feature_import_table Feature-importance tibble to display.
@@ -600,9 +478,7 @@ makeFeatureImportTable <- function(feature_import_table) {
   # Preferred display order (only those that exist will be used)
   cols_priority <- c(
     "species", "drug_or_class", "Variable",
-    "cluster", "cluster_name", 
-    # "COG", "COG_name","COG_description", 
-    # "ARG_name", "ARG_description",
+    "cluster", "cluster_name", "COG", "AMRFinder",
     "Gene", "Annotation", "accession",
     "feature_type", "feature_subtype", "Importance", "direction"
   )
@@ -612,13 +488,10 @@ makeFeatureImportTable <- function(feature_import_table) {
   # seeds stay as they are.
   fractional <- function(x) is.numeric(x) && any(x != round(x), na.rm = TRUE)
   feature_import_table <- feature_import_table |>
+    dplyr::select(-dplyr::any_of("source_orb_id")) |>
     dplyr::mutate(
       dplyr::across(where(fractional), ~ formatC(.x, format = "e", digits = 3))
     ) |>
-    # dplyr::mutate(dplyr::across(
-    #   dplyr::any_of("ARG_name"),
-    #   ~ stringr::str_replace_all(.x, "non-ARG", "-")
-    # )) |>
     # Reorder for display: preferred columns first, then everything else
     dplyr::select(dplyr::all_of(existing), dplyr::everything())
 
@@ -645,22 +518,13 @@ makeFeatureImportTable <- function(feature_import_table) {
       })
     }, character(1))
   }
-  # Link COG ids (comma-separated) to the NCBI COG page.
-  # if ("COG" %in% names(tbl)) {
-  #   tbl$COG <- vapply(tbl$COG, function(ids) {
-  #     .link_ids(ids, function(id) {
-  #       paste0("https://www.ncbi.nlm.nih.gov/research/cog/cog/", id)
-  #     })
-  #   }, character(1))
-  # }
-
   DT::datatable(
     tbl,
     options = list(scrollX = TRUE, autoWidth = FALSE, orderClasses = TRUE),
     class = "display nowrap stripe",
     rownames = FALSE,
     width = "100%",
-    escape = FALSE,
+    escape = intersect(c("COG", "AMRFinder"), names(tbl)),
     selection = "single"
   )
 }

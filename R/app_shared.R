@@ -166,6 +166,7 @@ setupServerCore <- function(results_root, result_dirs, default_species = NULL) {
     queryData = queryData,
     topFeatures = topFeatures,
     rescoring = rescoring,
+    crap_evidence = shiny::reactive(.load_crap_evidence(result_dirs())),
     results_loaded = results_loaded,
     available_species = available_species,
     filtered_top_features = filtered_top_features,

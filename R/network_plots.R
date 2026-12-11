@@ -37,10 +37,13 @@
 #' @param top_data Top-features tibble from loadTopFeat().
 #' @param bug Species code.
 #' @param top_n Number of top features per feature type, per drug or drug class.
+#'   Use NULL to show all qualifying features.
+#'   For rescored results this limits the feature view only.
 #' @param include_dyads Add dyad nodes when TRUE and the ORB has dyads.
 #' @param view Draw drug-to-feature or direct drug-to-dyad associations.
 #'   Default keeps the existing feature view.
 #' @param show_features Also show contributing features in dyad view.
+#' @param show_members Also show the ORB's gene and protein members in dyad view.
 #' @param rescoring Optional list from loadRescoring(); NULL uses raw features.
 #' @param thresholds Rescoring filters, as from rescoringDefaults().
 #' @param feature_types Feature types to include; NULL keeps all, character(0)
@@ -51,12 +54,13 @@
 networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
                           view = c("feature", "dyad"), show_features = FALSE,
                           rescoring = NULL, thresholds = rescoringDefaults(),
-                          feature_types = NULL, top_dyads = 10) {
+                          feature_types = NULL, top_dyads = 10, show_members = FALSE) {
   view <- match.arg(view)
   if (!is.null(rescoring)) {
     return(networkTablesRescored(rescoring, bug, top_n, include_dyads,
                                  thresholds, view = view, show_features = show_features,
-                                 feature_types = feature_types, top_dyads = top_dyads))
+                                 feature_types = feature_types, top_dyads = top_dyads,
+                                 show_members = show_members))
   }
   if (is.null(top_data) || !is.data.frame(top_data) || !nrow(top_data)) {
     return(NULL)
@@ -92,10 +96,13 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
       sign = .data$Sign[which.max(.data$Importance)],
       importance = max(.data$Importance, na.rm = TRUE),
       .groups = "drop"
-    ) |>
-    dplyr::group_by(.data$drug_label, .data$drug_or_class, .data$feature_type) |>
-    dplyr::slice_max(order_by = .data$importance, n = top_n, with_ties = FALSE) |>
-    dplyr::ungroup()
+    )
+  eligible_links <- nrow(top)
+  if (!is.null(top_n)) {
+    top <- top |>
+      dplyr::slice_max(order_by = .data$importance, n = top_n, with_ties = FALSE,
+                       by = c("drug_label", "drug_or_class", "feature_type"))
+  }
   if (!nrow(top)) {
     return(NULL)
   }
@@ -130,8 +137,13 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
     }
   }
   net <- .network_assemble(top, dyad_hits, orb_dirs, metadata_paths)
-  if (view == "dyad") .network_dyad_view(net, top, dyad_hits, show_features,
-                                        feature_types = feature_types) else net
+  if (view == "dyad") {
+    net <- .network_dyad_view(net, top, dyad_hits, show_features, feature_types = feature_types)
+    if (show_members) net <- .network_add_dyad_members(net, orb_dirs)
+  } else {
+    attr(net, "eligible_links") <- eligible_links
+  }
+  net
 }
 
 
@@ -204,17 +216,19 @@ networkTables <- function(top_data, bug, top_n = 10, include_dyads = FALSE,
 #'
 #' Like networkTables(), but the features and dyads come from amRml's
 #' rescoring of the run (see loadRescoring()): the features that pass the
-#' thresholds, up to `top_n` of each type per drug or class by rank score, and
-#' optionally the rescored dyads that reach them. The hover text also gives the
-#' scores: each drug's MCC, and each feature's and dyad's scores per drug.
+#' thresholds, up to `top_n` of each type per drug or class in the feature view.
+#' The dyad view ranks dyads using all qualifying features as evidence.
+#' Hover text gives the model, feature and dyad scores per drug.
 #'
 #' @param rescoring A list of `features` and `dyads` from loadRescoring().
 #' @param bug Species code.
 #' @param top_n Number of top features per feature type, per drug or drug class.
+#'   Use NULL to show all qualifying features.
 #' @param include_dyads Add dyad nodes when TRUE.
 #' @param thresholds A list as from rescoringDefaults().
 #' @param view Network view: features or direct drug-to-dyad associations.
 #' @param show_features Add the selected features through their dyads.
+#' @param show_members Add the ORB's gene and protein members of visible dyads.
 #' @param feature_types Feature types to include, as for networkTables().
 #' @param top_dyads Maximum dyads per drug in dyad view; NULL keeps all.
 #' @return The list described in networkTables(), or NULL when nothing passes.
@@ -224,7 +238,7 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
                                   include_dyads = FALSE,
                                   thresholds = rescoringDefaults(),
                                   view = c("feature", "dyad"), show_features = FALSE,
-                                  feature_types = NULL, top_dyads = 10) {
+                                  feature_types = NULL, top_dyads = 10, show_members = FALSE) {
   view <- match.arg(view)
   if (!is.null(top_dyads) && (length(top_dyads) != 1L || !is.numeric(top_dyads) ||
       is.na(top_dyads) || !is.finite(top_dyads) || top_dyads < 1 || top_dyads != floor(top_dyads))) {
@@ -243,33 +257,49 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
   if (!nrow(features)) {
     return(NULL)
   }
-  # Variable names as the network shows them, then the top N of each type.
+  # Limit standalone feature displays after applying CRAP thresholds.
+  # Every qualifying feature can support a dyad in the dyad view.
   features$Variable <- .network_feature_name(features$feature_type, features$Variable)
-  top <- features |>
-    dplyr::group_by(.data$drug_label, .data$drug_or_class, .data$feature_type) |>
-    dplyr::slice_max(
-      order_by = .data$rank_score * 10 + .data$contribution,
-      n = top_n, with_ties = FALSE
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::mutate(
-      # Link width follows the feature's share of the model's importance.
-      importance = pmax(.data$contribution * 10, 0.25)
-    )
+  top <- dplyr::mutate(features, importance = pmax(.data$contribution * 10, 0.25))
+  if (view == "feature") {
+    eligible_links <- nrow(dplyr::distinct(
+      top, .data$drug_label, .data$drug_or_class, .data$feature_type, .data$Variable
+    ))
+  }
+  if (view == "feature" && !is.null(top_n)) {
+    top <- top |>
+      dplyr::group_by(.data$drug_label, .data$drug_or_class, .data$feature_type) |>
+      dplyr::slice_max(
+        order_by = .data$rank_score * 10 + .data$contribution,
+        n = top_n, with_ties = FALSE
+      ) |>
+      dplyr::ungroup()
+  }
 
   orb_dirs <- unique(dirname(top$metadata_path[!is.na(top$metadata_path)]))
   metadata_paths <- unique(top$metadata_path)
 
-  scores <- list(
-    drugs = rescoredDrugScores(models),
-    features = top[c(
-      "drug_label", "drug_or_class", "feature_type", "Variable", "rank_score",
-      "contribution", "seed_ratio"
-    )]
-  )
+  scores <- list(drugs = rescoredDrugScores(models))
   dyad_hits <- NULL
   if (include_dyads || view == "dyad") {
     reached <- rescoredDyads(rescoring$dyads, top, thresholds)
+    if (nrow(reached)) {
+      # A fused gene is "a...b" in the rescoring and "a~~~b" in the ORB.
+      orb <- dplyr::bind_rows(lapply(orb_dirs, .read_dyads))
+      known <- if (nrow(orb)) {
+        stats::setNames(orb$dyad_id, paste(orb$protein, orb$gene, sep = "|"))
+      } else {
+        integer(0)
+      }
+      name <- gsub("...", "~~~", reached$dyad, fixed = TRUE)
+      id <- unname(known[name])
+      reached$dyad_key <- ifelse(is.na(id), name, as.character(id))
+      if (view == "dyad") {
+        eligible_links <- nrow(dplyr::distinct(
+          reached, .data$drug_label, .data$drug_or_class, .data$dyad_key
+        ))
+      }
+    }
     if (view == "dyad" && !is.null(top_dyads) && nrow(reached)) {
       # Rank unique dyads, then retain every contributing feature for each
       selected <- reached |>
@@ -284,21 +314,11 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
                                  by = c("drug_label", "drug_or_class", "dyad"))
     }
     if (nrow(reached)) {
-      # Name a dyad by its ID in the ORB where it is there, else as rescored.
-      orb <- dplyr::bind_rows(lapply(orb_dirs, .read_dyads))
-      known <- if (nrow(orb)) {
-        stats::setNames(orb$dyad_id, paste(orb$protein, orb$gene, sep = "|"))
-      } else {
-        integer(0)
-      }
-      # A fused gene is "a...b" in the rescoring and "a~~~b" in the ORB.
-      name <- gsub("...", "~~~", reached$dyad, fixed = TRUE)
-      id <- unname(known[name])
       dyad_hits <- tibble::tibble(
         drug_label = reached$drug_label, drug_or_class = reached$drug_or_class,
         feature_type = reached$feature_type, Variable = reached$Variable,
-        dyad_key = ifelse(is.na(id), name, as.character(id)),
-        dyad_label = paste("Dyad", ifelse(is.na(id), name, id))
+        dyad_key = reached$dyad_key,
+        dyad_label = paste("Dyad", reached$dyad_key)
       )
       scores$dyads <- dplyr::distinct(tibble::tibble(
         drug_label = reached$drug_label, drug_or_class = reached$drug_or_class,
@@ -307,14 +327,25 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
       ))
     }
   }
+  if (view == "dyad") {
+    if (is.null(dyad_hits)) return(NULL)
+    top <- dplyr::semi_join(top, dyad_hits,
+      by = c("drug_label", "drug_or_class", "feature_type", "Variable"))
+  }
+  scores$features <- top[c(
+    "drug_label", "drug_or_class", "feature_type", "Variable", "rank_score",
+    "contribution", "seed_ratio"
+  )]
   net <- .network_assemble(top, dyad_hits, orb_dirs, metadata_paths, scores)
   if (view == "dyad") {
     net <- .network_dyad_view(net, top, dyad_hits, show_features, scores$dyads, feature_types)
+    if (show_members) net <- .network_add_dyad_members(net, orb_dirs)
   }
-  # The UI scales the slider to dyads actually available after other filters.
+  # Keep the score range available to callers inspecting the graph.
   if (!is.null(net) && !is.null(scores$dyads) && nrow(scores$dyads)) {
     attr(net, "dyad_rank_range") <- range(scores$dyads$rank_score, finite = TRUE)
   }
+  if (!is.null(net)) attr(net, "eligible_links") <- eligible_links
   net
 }
 
@@ -393,6 +424,33 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
   net
 }
 
+.network_add_dyad_members <- function(net, orb_dirs) {
+  if (is.null(net) || !length(orb_dirs)) return(net)
+  visible <- net$nodes$key[net$nodes$group == "dyad"]
+  dyads <- dplyr::bind_rows(lapply(orb_dirs, .read_dyads))
+  if (!nrow(dyads)) return(net)
+  members <- dyads |>
+    dplyr::filter(.data$dyad_id %in% visible) |>
+    dplyr::select("dyad_id", genes = "gene", proteins = "protein") |>
+    tidyr::pivot_longer(c("genes", "proteins"), names_to = "group", values_to = "key",
+                        values_drop_na = TRUE) |>
+    dplyr::filter(nzchar(.data$key), !.data$key %in% c("orphan", "NA")) |>
+    dplyr::distinct() |>
+    dplyr::mutate(
+      id = paste("member", .data$group, .data$key, sep = ":"),
+      label = paste(ifelse(.data$group == "genes", "Gene member", "Protein member"), .data$key)
+    )
+  if (!nrow(members)) return(net)
+  nodes <- dplyr::distinct(members, .data$id, .data$label, .data$group, .data$key)
+  nodes$info <- paste0(network_node_info(nodes, orb_dirs), "<br><b>Dyad member</b>")
+  net$nodes <- dplyr::bind_rows(net$nodes, nodes)
+  net$links <- dplyr::bind_rows(net$links, dplyr::transmute(members,
+    from = paste0("dyad:", .data$dyad_id), to = .data$id,
+    importance = 0.5, sign = NA_character_
+  ))
+  net
+}
+
 
 #' Interactive force-directed drug -> feature network
 #'
@@ -403,7 +461,7 @@ networkTablesRescored <- function(rescoring, bug, top_n = 10,
 #' @param rescoring A list from loadRescoring(); when given, the network draws
 #'   the rescored features and dyads instead of `top_data`.
 #' @param thresholds Thresholds for the rescoring, as from rescoringDefaults().
-#' @param view,show_features As for networkTables().
+#' @param view,show_features,show_members As for networkTables().
 #' @param feature_types Feature types to include, as for networkTables().
 #' @param weighted_edges Vary edge thickness by importance/contribution;
 #'   FALSE draws every edge at the same width without changing the scores.
@@ -416,7 +474,7 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
                                    thresholds = rescoringDefaults(),
                                    view = c("feature", "dyad"), show_features = FALSE,
                                    feature_types = NULL, weighted_edges = TRUE,
-                                   top_dyads = 10) {
+                                   top_dyads = 10, show_members = FALSE) {
   if (!requireNamespace("networkD3", quietly = TRUE)) {
     stop(
       "Package 'networkD3' is required. ",
@@ -427,7 +485,8 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
   net <- networkTables(top_data, bug, top_n, include_dyads,
                        view = view, show_features = show_features,
                        rescoring = rescoring, thresholds = thresholds,
-                       feature_types = feature_types, top_dyads = top_dyads)
+                       feature_types = feature_types, top_dyads = top_dyads,
+                       show_members = show_members)
   if (is.null(net)) {
     return(NULL)
   }
@@ -444,16 +503,23 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
   sign_colors <- .network_sign_colors()
   link_colour <- unname(sign_colors[net$links$sign])
   link_colour[is.na(link_colour)] <- .NETWORK_NO_SIGN_COLOR
+  members <- startsWith(net$links$to, "member:")
+  support <- view == "dyad" & startsWith(net$links$from, "dyad:") & !members
+  link_colour[members] <- "#52677a"
+  link_colour[support] <- "#b0a193"
   # One legend entry per link type
   legend_rows <- list(
     POS = c(if (view == "dyad") "Majority toward susceptibility" else "Toward susceptibility", sign_colors[["POS"]]),
     NEG = c(if (view == "dyad") "Majority toward resistance" else "Toward resistance", sign_colors[["NEG"]]),
     none = c(if (view == "dyad") "No majority / NA" else "Feature in a dyad",
-             .NETWORK_NO_SIGN_COLOR)
+             .NETWORK_NO_SIGN_COLOR),
+    support = c("Scoring feature", "#b0a193"),
+    members = c("Dyad member", "#52677a")
   )
   present <- c(
     POS = "POS" %in% net$links$sign, NEG = "NEG" %in% net$links$sign,
-    none = any(is.na(net$links$sign))
+    none = any(is.na(net$links$sign) & !members & !support),
+    support = any(support), members = any(members)
   )
   edge_legend <- unname(lapply(legend_rows[present], function(r) {
     list(label = r[[1]], colour = r[[2]])
@@ -470,7 +536,7 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
     js_array(group_domain[present_groups]), js_array(group_range[present_groups])
   )
 
-  .styleNetwork(info = nodes$info, edge_legend = edge_legend, networkD3::forceNetwork(
+  widget <- .styleNetwork(info = nodes$info, edge_legend = edge_legend, networkD3::forceNetwork(
     Links = edges,
     Nodes = nodes,
     Source = "source",
@@ -493,6 +559,13 @@ makeDrugFeatureNetwork <- function(top_data, bug, top_n = 10,
     charge = -80,
     legend = TRUE
   ))
+  shown <- net$links |>
+    dplyr::filter(.data$from %in% net$nodes$id[net$nodes$group == "drug"]) |>
+    dplyr::distinct(.data$from, .data$to)
+  attr(widget, "link_counts") <- c(
+    shown = nrow(shown), eligible = attr(net, "eligible_links") %||% nrow(shown)
+  )
+  widget
 }
 
 
