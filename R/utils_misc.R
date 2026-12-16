@@ -33,21 +33,28 @@ find_parquet <- function(fname, results_root = NULL) {
 }
 
 
-#' Empty plotly placeholder with an explanatory title
+#' Empty plotly placeholder with an explanatory message
 #'
-#' Returned by plots_* functions when there's nothing to draw. Sets an explicit
-#' trace type so plotly doesn't warn about guessing one at render.
+#' Returned by plots_* functions when there's nothing to draw. The message is
+#' centered in the plot and wrapped onto several lines, so a long one fits a
+#' narrow box instead of running off the edge. Sets an explicit trace type so
+#' plotly doesn't warn about guessing one at render.
 #'
-#' @param msg Message shown as the plot title.
+#' @param msg Message shown in the middle of the plot.
+#' @param width Characters per line before the message wraps.
 #' @return A `plotly` htmlwidget.
 #' @keywords internal
 #' @noRd
-plotly_placeholder <- function(msg) {
+plotly_placeholder <- function(msg, width = 50) {
+  text <- paste(strwrap(msg, width = width), collapse = "<br>")
   plotly::plot_ly(type = "scatter", mode = "markers") |>
     plotly::layout(
-      title = list(text = msg, x = 0),
       xaxis = list(visible = FALSE),
-      yaxis = list(visible = FALSE)
+      yaxis = list(visible = FALSE),
+      annotations = list(list(
+        text = text, x = 0.5, y = 0.5, xref = "paper", yref = "paper",
+        showarrow = FALSE, font = list(size = 14, color = "#555555")
+      ))
     )
 }
 
