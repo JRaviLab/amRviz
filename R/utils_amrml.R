@@ -10,14 +10,14 @@
 # and seed), whose `matrix_id` joins to the matrices table (mode, drug or
 # class, feature type, encoding, groups).
 #
-# The tabs still read old amRml's column names, so rows are returned under
-# those, with the same mapping as amRml's temporary `exportMergedResults()`.
+# Map native amRml tables to the column names used by the dashboard.
 
 
 # A run's manifest: its file name, its type, and the artifact listing the
 # tables amRviz reads.
 .AMRML_MANIFEST <- "manifest.json"
 .AMRML_MANIFEST_TYPE <- "amR_ml"
+.AMRML_SCHEMA_VERSION <- 1L
 .AMRML_INPUT <- "amRviz_input"
 
 # Where each table amRviz reads is listed in the amRviz_input artifact, as
@@ -48,10 +48,10 @@
   "lodo",               "drug",    TRUE,  FALSE
 )
 
-# amRml's feature types under the names the tabs use; others keep their name.
+# amRml's feature types under the names the tabs use.
 .AMRML_FEATURE_TYPES <- c(
   gene = "genes", protein = "proteins", Pfam = "domains", COG = "cogs",
-  AMRFinder = "args", struct = "struct"
+  AMRFinder = "args", DefenseCas = "DefenseCas", struct = "struct"
 )
 
 # Units the tabs show. MDR targets and leave-one-out modes have no tab yet.
@@ -72,6 +72,7 @@
   }
   manifest <- tryCatch(jsonlite::read_json(path), error = function(e) NULL)
   if (!identical(manifest[["manifest_type"]], .AMRML_MANIFEST_TYPE) ||
+    !identical(manifest[["schema_version"]], .AMRML_SCHEMA_VERSION) ||
     !is.list(manifest[["artifacts"]][[.AMRML_INPUT]])) {
     return(NULL)
   }
@@ -138,6 +139,36 @@
   runs[vapply(runs, .is_amrml_run, logical(1))]
 }
 
+# Treat a source run and its exported copies as one result. Prefer a copy
+# that has the files for live CRAP scoring.
+.amrml_result_choices <- function(runs) {
+  if (!length(runs)) return(character())
+  manifests <- lapply(runs, .amrml_manifest)
+  keys <- vapply(seq_along(runs), function(i) {
+    manifest <- manifests[[i]]
+    id <- manifest$manifest_id
+    dataset <- manifest$dataset_id
+    if (rlang::is_string(id) && nzchar(id) && rlang::is_string(dataset)) {
+      return(paste(dataset, id, sep = "\r"))
+    }
+    runs[[i]]
+  }, character(1))
+  duplicates <- which(duplicated(keys) | duplicated(keys, fromLast = TRUE))
+  preferred <- vapply(duplicates, function(i) {
+    entry <- manifests[[i]]$artifacts$feature_rescoring
+    if (!identical(entry$live$status, "ready") ||
+        !identical(entry$live$schema_version, 1L) ||
+        !rlang::is_string(entry$directory)) return(FALSE)
+    files <- c("feature-seeds.parquet", "feature-dyad.parquet",
+               "parameters.json", .RESCORING_MODELS)
+    all(file.exists(file.path(runs[[i]], entry$directory, files)))
+  }, logical(1))
+  priority <- c(duplicates[preferred], seq_along(runs))
+  runs <- runs[sort(priority[!duplicated(keys[priority])])]
+  labels <- vapply(runs, .amrml_run_label, character(1), USE.NAMES = FALSE)
+  stats::setNames(runs, make.unique(labels, " #"))
+}
+
 
 #' Read one of a run's tables
 #'
@@ -153,10 +184,11 @@
 
 #' Where a run came from: its manifest and its amRdata ORB
 #'
-#' The ORB is the folder the run sits in, `{orb}/amRml/{run}/`.
+#' Find the recorded source manifest in the enclosing ORB, including moved
+#' exports. Older runs may only identify the ORB by its producer run.
 #'
 #' @param run_dir An amRml run folder.
-#' @return A list with `species`, `species_label`, `metadata_path`,
+#' @return A list with `species`, `species_label`, `metadata_path`, `source_orb_id`,
 #'   `started_at` and `orb` (a `.describe_orb()` row, or NULL when the ORB
 #'   can't be read).
 #' @keywords internal
@@ -164,9 +196,23 @@
 .amrml_run_record <- function(run_dir) {
   manifest <- .amrml_manifest(run_dir)
   orb_dir <- dirname(dirname(run_dir))
-  orb <- .list_available_orbs(
-    list.files(orb_dir, pattern = .MANIFEST_PATTERN, full.names = TRUE)
-  )
+  source <- manifest$dataset$input_orb
+  recorded <- manifest$artifacts$amRviz_input$source_orb_manifest %||% source$manifest
+  paths <- list.files(orb_dir, pattern = .MANIFEST_PATTERN, full.names = TRUE)
+  if (!is.null(source$producer_run_id)) {
+    paths <- Filter(function(path) {
+      artifact <- tryCatch(
+        jsonlite::read_json(path)$artifacts$amRml_input,
+        error = function(e) NULL
+      )
+      identical(artifact$producer_run_id, source$producer_run_id)
+    }, paths)
+  }
+  preferred <- if (rlang::is_string(recorded)) {
+    paths[basename(paths) == basename(chartr("\\", "/", recorded))]
+  }
+  orb <- .list_available_orbs(preferred)
+  if (!nrow(orb)) orb <- .list_available_orbs(paths)
   orb <- if (nrow(orb)) orb[1, ] else NULL
   # A run resumed after failures records each attempt; label it by the last
   # successful one.
@@ -184,6 +230,7 @@
     species_label = orb$label %||% manifest[["dataset"]][["label"]] %||%
       manifest[["dataset_id"]] %||% NA_character_,
     metadata_path = orb$metadata_path %||% NA_character_,
+    source_orb_id = source$producer_run_id %||% orb$metadata_path %||% NA_character_,
     # Drop fractions of a second: "2026-11-09 12:48:10.52974" -> "...:10".
     started_at = if (is.character(started_at)) {
       sub("[.][0-9]+$", "", started_at)
@@ -293,11 +340,14 @@
   models <- .amrml_models(run_dir, verbose)
   if (!nrow(models)) return(tibble::tibble())
   real <- models$task_id[!models$shuffled %in% TRUE]
-  .amrml_rows(
+  record <- .amrml_run_record(run_dir)
+  rows <- .amrml_rows(
     .read_top_features(run_dir, real, verbose),
     models,
-    .amrml_run_record(run_dir)
+    record
   )
+  if (nrow(rows)) rows$source_orb_id <- record$source_orb_id
+  rows
 }
 
 

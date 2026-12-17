@@ -14,7 +14,8 @@ networkTables(
   rescoring = NULL,
   thresholds = rescoringDefaults(),
   feature_types = NULL,
-  top_dyads = 10
+  top_dyads = 10,
+  show_members = FALSE
 )
 }
 \arguments{
@@ -22,7 +23,8 @@ networkTables(
 
 \item{bug}{Species code.}
 
-\item{top_n}{Number of top features per feature type, per drug or drug class.}
+\item{top_n}{Number of top features per feature type, per drug or drug class.
+For rescored results this limits the feature view only.}
 
 \item{include_dyads}{Add dyad nodes when TRUE and the ORB has dyads.}
 
@@ -41,6 +43,8 @@ drug-dyad associations and support counts are unchanged.}
 
 \item{top_dyads}{Maximum rescored dyads per drug or class in dyad view,
 ranked by score, then contribution. NULL keeps all dyads.}
+
+\item{show_members}{Also show the ORB's gene and protein members in dyad view.}
 }
 \description{
 Links each drug or drug class to its \code{top_n} most important features of each

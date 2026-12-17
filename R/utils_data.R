@@ -79,11 +79,7 @@ listResultSources <- function(results_root, verbose = TRUE) {
 
   orbs <- .list_available_orbs(.find_orb_manifests(rr))
   runs <- unique(unlist(lapply(orbs$orb_dir, .orb_amrml_runs)))
-  if (!length(runs)) {
-    return(character(0))
-  }
-  labels <- vapply(runs, .amrml_run_label, character(1), USE.NAMES = FALSE)
-  stats::setNames(runs, make.unique(labels, " #"))
+  .amrml_result_choices(runs)
 }
 
 

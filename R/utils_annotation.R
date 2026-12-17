@@ -134,9 +134,8 @@ load_feature_annotations <- function(species_code, results_root = NULL) {
 
 #' Enrich a top-features tibble with cluster annotations
 #'
-#' Joins annotations on the feature key extracted from `Variable` (the part
-#' before the first "_"), collapsing multiple COGs per feature into a single
-#' comma-separated cell. Returns `tbl` unchanged when no annotations are found.
+#' Normalizes feature IDs for the cluster lookup and uses its first cluster
+#' and label for each feature. Returns `tbl` unchanged when no annotations are found.
 #'
 #' @param tbl Top-features tibble (must contain a `Variable` column).
 #' @param species_code Species code passed to load_feature_annotations().
@@ -154,11 +153,10 @@ enrich_with_annotations <- function(tbl, species_code, results_root = NULL) {
     return(tbl)
   }
 
-  # Top features Variable can be "PF23840_IPR056912" (domains) or the raw
-  # feature id (genes/proteins). Split on first "_" to extract the join key.
+  # Legacy annotations use simplified lookup keys. Preserve the model's ID.
   tbl <- tbl |>
     dplyr::mutate(
-      Variable = dplyr::case_when(
+      .annotation_key = dplyr::case_when(
         feature_type == "domains" ~ sub("_.+$", "", Variable),
         feature_type == "proteins" ~ sub("fig.", "fig|", Variable, fixed = TRUE),
         feature_type == "args" ~ sub(
@@ -173,18 +171,79 @@ enrich_with_annotations <- function(tbl, species_code, results_root = NULL) {
   # The annotation table has ~2M rows; without this, group_by/summarise runs
   # over all of them on every call.
   ann_collapsed <- ann |>
-    dplyr::filter(.data$feature %in% tbl$Variable) |>
+    dplyr::filter(.data$feature %in% tbl$.annotation_key) |>
     dplyr::group_by(.data$feature) |>
     dplyr::summarise(
       cluster = dplyr::first(.data$cluster),
       cluster_name = dplyr::first(.data$cluster_name),
-      # COG = paste(unique(stats::na.omit(.data$COG)), collapse = ", "),
-      # COG_name = paste(unique(stats::na.omit(.data$COG_name)),
-      #   collapse = "; "
-      # ),
       .groups = "drop"
     )
 
   tbl |>
-    dplyr::left_join(ann_collapsed, by = c("Variable" = "feature")) 
+    dplyr::left_join(ann_collapsed, by = c(".annotation_key" = "feature")) |>
+    dplyr::select(-".annotation_key")
+}
+
+# Map selected model features to proteins, then look up the proteins' hits.
+.orb_feature_annotations <- function(features, orb_dir) {
+  types <- union(c("cogs", "args"), intersect(features$feature_type, names(.DYAD_PROTEIN_FILES)))
+  hits <- stats::setNames(lapply(types, function(type) {
+    table <- .read_parquet_safe(file.path(orb_dir, .DYAD_PROTEIN_FILES[[type]]), verbose = FALSE)
+    if (all(c("protein", "query_name") %in% names(table))) {
+      table <- table[!is.na(table$protein) & !is.na(table$query_name) & nzchar(table$query_name), ]
+      dplyr::distinct(table, .data$protein, .data$query_name)
+    }
+  }), types)
+  if (is.null(hits$cogs) && is.null(hits$args)) return(NULL)
+
+  # AMRFinder display labels can collapse distinct model predictors.
+  predictor_key <- function(type, id) {
+    type <- rep_len(type, length(id))
+    dplyr::if_else(type %in% "args", id, .network_feature_name(type, id))
+  }
+  dyads <- if ("genes" %in% features$feature_type) .read_dyads(orb_dir)
+  links <- dplyr::bind_rows(
+    tibble::tibble(feature_type = "proteins",
+                   key = .network_feature_name("proteins", features$Variable[features$feature_type %in% "proteins"]),
+                   protein = key),
+    if (!is.null(dyads)) tibble::tibble(feature_type = "genes", key = dyads$gene, protein = dyads$protein),
+    dplyr::bind_rows(lapply(names(hits), function(type) {
+      table <- hits[[type]]
+      if (!is.null(table) && nrow(table)) {
+        tibble::tibble(feature_type = type, key = predictor_key(type, make.names(table$query_name)),
+                       protein = table$protein)
+      }
+    }))
+  ) |>
+    dplyr::filter(!is.na(.data$key), !is.na(.data$protein)) |>
+    dplyr::distinct()
+  proteins <- features |>
+    dplyr::mutate(key = predictor_key(.data$feature_type, .data$Variable)) |>
+    dplyr::inner_join(links, by = c("feature_type", "key"), relationship = "many-to-many") |>
+    dplyr::distinct(.data$feature_type, .data$Variable, .data$protein)
+
+  labels <- c(cogs = "COG", args = "AMRFinder")
+  for (type in names(labels)) {
+    label <- labels[[type]]
+    table <- hits[[type]]
+    if (is.null(table)) next
+    annotated <- dplyr::inner_join(proteins, table, by = "protein", relationship = "many-to-many") |>
+      dplyr::group_by(.data$feature_type, .data$Variable) |>
+      dplyr::summarise(!!label := paste(sort(unique(.data$query_name)), collapse = ", "), .groups = "drop")
+    features <- dplyr::left_join(features, annotated, by = c("feature_type", "Variable"))
+  }
+  features
+}
+
+.enrich_orb_feature_hits <- function(rows) {
+  if (!"metadata_path" %in% names(rows)) return(rows)
+  paths <- unique(rows$metadata_path[!is.na(rows$metadata_path) & nzchar(rows$metadata_path)])
+  annotations <- dplyr::bind_rows(lapply(paths, function(path) {
+    features <- rows[rows$metadata_path %in% path, c("feature_type", "Variable")] |>
+      dplyr::distinct()
+    annotated <- .orb_feature_annotations(features, dirname(path))
+    if (!is.null(annotated)) dplyr::mutate(annotated, metadata_path = path)
+  }))
+  if (!nrow(annotations)) return(rows)
+  dplyr::left_join(rows, annotations, by = c("metadata_path", "feature_type", "Variable"))
 }

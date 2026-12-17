@@ -1,5 +1,24 @@
 ## Tests for makeClusterBarChart
 
+test_that("COG bars count each COG once per feature across model rows", {
+  rows <- tibble::tibble(
+    species = "Hin", feature_type = "genes", Variable = c("f1", "f1", "f2", "f3"),
+    COG = c("COG0001, COG0001", "COG0001, COG0002", "COG0001", NA_character_)
+  )
+  bars <- plotly::plotly_build(makeClusterBarChart(rows))$x$data[[1L]]
+  expect_identical(stats::setNames(as.integer(bars$x), as.character(bars$y)),
+                   c(COG0001 = 2L, COG0002 = 1L))
+})
+
+test_that("COG counts distinguish ORB producers and deduplicate their exported copies", {
+  rows <- tibble::tibble(
+    source_orb_id = c("original", "original", "independent"),
+    species = "Hin", feature_type = "genes", Variable = "g1", COG = "COG0001"
+  )
+  bars <- plotly::plotly_build(makeClusterBarChart(rows))$x$data[[1L]]
+  expect_identical(as.integer(bars$x), 2L)
+})
+
 test_that("makeClusterBarChart returns plotly placeholder for NULL input", {
   result <- makeClusterBarChart(NULL)
   expect_s3_class(result, "plotly")

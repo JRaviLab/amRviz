@@ -38,10 +38,10 @@
   dir.create(tmpdir)
   on.exit(unlink(tmpdir, recursive = TRUE), add = TRUE)
   html <- file.path(tmpdir, "widget.html")
-  # selfcontained = TRUE inlines JS/CSS so the extracted SVG stands alone.
+  # Chrome loads dependencies from the temporary bundle alongside the HTML.
   saved <- tryCatch(
     {
-      htmlwidgets::saveWidget(widget, html, selfcontained = TRUE)
+      htmlwidgets::saveWidget(widget, html, selfcontained = FALSE)
       TRUE
     },
     error = function(e) {
@@ -380,27 +380,12 @@
             amrdata_root = amrdata_root, results_root = results_root
           )
         })
-        # COG category barplot from annotation-enriched features.
+        # Count COGs for the features shown in the exported heatmap.
         add(folder, "cog_categories", function() {
-          tf <- top_features |>
-            dplyr::filter(
-              is.na(.data$strat_label) | !nzchar(.data$strat_label)
-            ) |>
-            dplyr::filter(!.data$cross_test %in% TRUE) |>
-            dplyr::filter(
-              normalize_species(.data$species) %in% normalize_species(code)
-            ) |>
-            dplyr::filter(.data$drug_or_class %in% fi_drugs)
-          if (!nrow(tf)) {
-            return(makeClusterBarChart(NULL))
-          }
-          enriched <- dplyr::bind_rows(lapply(unique(tf$species), function(sp) {
-            enrich_with_annotations(
-              tf[tf$species == sp, ],
-              species_code = sp, results_root = results_root
-            )
-          }))
-          makeClusterBarChart(enriched)
+          makeClusterBarChart(featureImportanceRows(
+            top_features, code, fi_drugs, fi_scale, fi_subtype,
+            top_n_features, "across_drug", results_root = results_root
+          ))
         })
       })
     }

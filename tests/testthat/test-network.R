@@ -357,8 +357,11 @@ test_that("the Network tab explains feature types absent from raw results", {
   core <- list(available_species = function() "Sso",
     topFeatures = network_rows, rescoring = function() NULL)
   shiny::testServer(networkServer, args = list(core = core), {
-    session$setInputs(network_bug_id = "Sso", network_top_n = 2,
-      network_rescored = "no", network_feature_types = "DefenseCas")
+    session$setInputs(network_bug_id = "Sso",
+      network_rescored = "no", network_feature_types = "domains", network_top_n = 1)
+    expect_equal(output$network_feature_link_count, "Showing 1 of 3 eligible drug-to-feature links")
+    session$setInputs(network_feature_types = "DefenseCas")
+    expect_equal(output$network_feature_link_count, "Showing 0 of 0 eligible drug-to-feature links")
     expect_error(output$drug_feature_network, "No features match the selected types and filters.", fixed = TRUE)
   })
 })
