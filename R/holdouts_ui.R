@@ -132,24 +132,6 @@ crossModelComparisonUI <- function(id) {
                       inline = TRUE
                     )
                   )
-                ),
-                shiny::column(
-                  width = 4,
-                  shiny::div(
-                    style = "padding: 10px;",
-                    shiny::radioButtons(
-                      inputId = ns("cross_model_comparison"),
-                      label = shiny::tags$label("Cross-train models across",
-                        style = "font-size: 15px;"
-                      ),
-                      choices = c(
-                        "Countries" = "country",
-                        "Time (5 yr intervals)" = "time"
-                      ),
-                      selected = "country",
-                      inline = TRUE
-                    )
-                  )
                 )
               ),
               shiny::fluidRow(
