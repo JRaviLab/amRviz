@@ -118,3 +118,30 @@ test_that("CRAP reaggregates passing seed rows and preserves the fitted denomina
   BiocFileCache::setBFCOption("CACHE", blocked)
   expect_equal(.crap_seed_state(evidence, "Sso", 0.75), initial)
 })
+
+test_that("dyad scores match a one-dyad-at-a-time summary", {
+  keys <- c("species", "drug_label", "drug_or_class")
+  features <- tibble::tibble(
+    species = "Hin", drug_label = "drug",
+    drug_or_class = c("AMP", "AMP", "AMP", "TET", "TET"),
+    feature = c("gene:b", "gene:A", "cog:c", "gene:b", "gene:a"),
+    median_rank_score = c(0.9, 0.4, NA, 0.7, 0.2),
+    median_contribution = c(0.3, 0.1, 0.2, 0.5, 0.4)
+  )
+  links <- tibble::tibble(
+    feature = c("gene:b", "gene:A", "cog:c", "gene:b", "gene:a", "gene:a"),
+    dyad = c("p1|g1", "p1|g1", "p2|g2", "p2|g2", "p1|g1", "p3|g3")
+  )
+  expected <- features |>
+    dplyr::inner_join(links, by = "feature", relationship = "many-to-many") |>
+    dplyr::group_by(dplyr::across(dplyr::all_of(c(keys, "dyad")))) |>
+    dplyr::summarise(
+      frequency = dplyr::n(),
+      variables_csv = paste(sort(unique(.data$feature)), collapse = ","),
+      dyad_median_rank_score = stats::median(.data$median_rank_score),
+      dyad_median_contribution = stats::median(.data$median_contribution),
+      .groups = "drop"
+    )
+  expect_equal(.crap_dyad_scores(features, links, keys), expected,
+               ignore_attr = TRUE)
+})

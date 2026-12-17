@@ -204,18 +204,53 @@
 
   # Recompute the same scores as amRml's discovery from links to the new
   # feature set. Display limits are handled later by networkTablesRescored().
-  dyads <- features |>
-    dplyr::inner_join(evidence$links, by = "feature", relationship = "many-to-many") |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(c(keys, "dyad")))) |>
-    dplyr::summarise(
-      frequency = dplyr::n(),
-      variables_csv = paste(sort(unique(.data$feature)), collapse = ","),
-      dyad_median_rank_score = stats::median(.data$median_rank_score),
-      dyad_median_contribution = stats::median(.data$median_contribution),
-      .groups = "drop"
-    )
+  dyads <- .crap_dyad_scores(features, evidence$links, keys)
   features$feature_type <- unname(.AMRML_FEATURE_TYPES[features$feature_type])
   features$metadata_path <- rep(evidence$metadata_path, nrow(features))
   models$feature_type <- unname(.AMRML_FEATURE_TYPES[models$feature_type])
   list(features = features, dyads = dyads, models = models)
+}
+
+# Score each drug's dyads from the features that reach them: how many
+# features reach the dyad, which ones, and their median scores.
+# Low seed coverage can give 100k+ dyads, so this works on all dyads at
+# once instead of one dyad at a time.
+.crap_dyad_scores <- function(features, links, keys) {
+  joined <- dplyr::inner_join(
+    features[c(keys, "feature", "median_rank_score", "median_contribution")],
+    links[c("feature", "dyad")],
+    by = "feature", relationship = "many-to-many"
+  )
+  grouped <- dplyr::group_by(joined, dplyr::across(dplyr::all_of(c(keys, "dyad"))))
+  dyads <- dplyr::group_keys(grouped)
+  group <- dplyr::group_indices(grouped)
+  n_groups <- nrow(dyads)
+  dyads$frequency <- tabulate(group, n_groups)
+
+  # Each dyad's features, sorted as sort() would sort them.
+  ranked <- match(joined$feature, sort(unique(joined$feature)))
+  listed <- !duplicated(data.frame(group, ranked))
+  order_listed <- order(group[listed], ranked[listed])
+  features_by_dyad <- split(
+    joined$feature[listed][order_listed],
+    factor(group[listed][order_listed], levels = seq_len(n_groups))
+  )
+  dyads$variables_csv <- vapply(features_by_dyad, paste, character(1),
+                                collapse = ",", USE.NAMES = FALSE)
+
+  dyads$dyad_median_rank_score <- .median_by_group(joined$median_rank_score, group, n_groups)
+  dyads$dyad_median_contribution <- .median_by_group(joined$median_contribution, group, n_groups)
+  dyads
+}
+
+# Median of `x` within each group, matching stats::median() (NA if any value
+# in the group is NA).
+.median_by_group <- function(x, group, n_groups) {
+  size <- tabulate(group, n_groups)
+  sorted <- x[order(group, x)]
+  start <- cumsum(size) - size + 1L
+  median <- (sorted[start + (size - 1L) %/% 2L] + sorted[start + size %/% 2L]) / 2
+  has_na <- tabulate(group[is.na(x)], n_groups) > 0L
+  median[has_na] <- NA_real_
+  median
 }

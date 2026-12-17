@@ -324,9 +324,16 @@ rescoredDyads <- function(dyads, features, thresholds = rescoringDefaults()) {
       variable = strsplit(.data$variables_csv, ",", fixed = TRUE)
     ) |>
     tidyr::unnest("variable")
-  prefix <- sub(":.*$", "", reach$variable)
-  reach$feature_type <- unname(.RESCORING_PREFIXES[prefix])
-  reach$Variable <- sub("^[a-z]+:", "", reach$variable)
+  # Many rows share a feature, so work out each feature's type and network
+  # name once.
+  feature_names <- unique(reach$variable)
+  feature_types <- unname(.RESCORING_PREFIXES[sub(":.*$", "", feature_names)])
+  network_names <- .network_feature_name(
+    feature_types, sub("^[a-z]+:", "", feature_names)
+  )
+  row <- match(reach$variable, feature_names)
+  reach$feature_type <- feature_types[row]
+  reach$Variable <- network_names[row]
   # Only the features shown, as the network names them.
   shown <- dplyr::distinct(
     features, .data$drug_label, .data$drug_or_class, .data$feature_type,
@@ -334,9 +341,6 @@ rescoredDyads <- function(dyads, features, thresholds = rescoringDefaults()) {
   )
   reach |>
     dplyr::filter(!is.na(.data$feature_type)) |>
-    dplyr::mutate(
-      Variable = .network_feature_name(.data$feature_type, .data$Variable)
-    ) |>
     dplyr::inner_join(
       shown,
       by = c("drug_label", "drug_or_class", "feature_type", "Variable")
